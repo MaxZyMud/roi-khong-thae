@@ -132,3 +132,9 @@ body:has(.phone) #toast{bottom:auto;top:12px}
 @media print{body:not(.slip) #slip{display:none}body.slip{background:#fff}body.slip>:not(#slip){display:none!important}body.slip #slip{position:static}}
 .tick .act .ok{flex:1 1 100%}
 .mute{display:block;width:100%;border:0;border-radius:0;background:var(--gold);color:var(--ink);font-size:20px;min-height:60px}
+
+/* เลือกเนื้อสัตว์ ของเสริม และวัตถุดิบหมด */
+.chip input:disabled+span{opacity:.5;text-decoration:line-through}
+.stick{position:sticky;bottom:0;z-index:1;background:#fff;margin:0 -20px;padding:12px 20px;border-top:1px solid var(--line)}
+.pr small{font-weight:500}
+.stock{background:var(--soft);border-radius:14px;padding:16px;margin-top:16px}.stock h4{margin:12px 0 6px;font-size:15px}.stock .chips+button{margin-top:16px}.stock [aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}

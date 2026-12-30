@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import seed from '../seed.js';
+import { menu as MENU0, extras as EXTRAS0, samples } from '../seed.js';
 
 const URL_DB = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 const pool = URL_DB && new pg.Pool({ connectionString: URL_DB, max: 5, idleTimeoutMillis: 5000, connectionTimeoutMillis: 10000 });
@@ -14,6 +14,7 @@ const uuid = v => UUID.test(v) ? v : bad('ข้อมูลไม่ถูก�
 const text = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
 const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : bad('ตัวเลขไม่ถูกต้อง');
 const newCode = () => randomBytes(6).toString('hex');
+const low = l => Math.min(...l.map(x => x.p));
 const TODAY = `(now() at time zone 'Asia/Bangkok')::date`;
 const SPICE = ['ไม่เผ็ด', 'เผ็ดน้อย', 'เผ็ดกลาง', 'เผ็ดแบบใต้'];
 
@@ -28,7 +29,10 @@ async function tx(fn) {
 let ready;
 const init = () => ready ||= tx(async q => {
   await q('select pg_advisory_xact_lock(7201)');
-  if ((await q(`select to_regclass('settings') t`))[0].t) return;
+  if (!(await q(`select to_regclass('settings') t`))[0].t) await create(q);
+  if (!(await q(`select 1 from settings where k = 'extras'`)).length) await realMenu(q);
+}).catch(e => { ready = null; throw e; });
+async function create(q) {
   await q(`create table settings (k text primary key, v jsonb not null)`);
   await q(`create table menu (id uuid primary key default gen_random_uuid(), n int not null, name text not null, "desc" text not null default '', price int not null check (price >= 0), cat text not null, art text not null, c text not null, spicy boolean not null default false, add jsonb not null default '[]', out boolean not null default false, img uuid)`);
   await q(`create table images (id uuid primary key default gen_random_uuid(), data bytea not null)`);
@@ -37,9 +41,16 @@ const init = () => ready ||= tx(async q => {
   await q(`create index on orders (status)`); await q(`create index on orders (paid_at)`);
   await q(`create table counters (day date primary key, n int not null)`);
   await q(`create table fails (ip text not null, at timestamptz not null default now())`);
-  for (const m of seed) await q(`insert into menu (n, name, "desc", price, cat, art, c, spicy, add) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [m.n, m.name, m.desc, m.price, m.cat, m.art, m.c, m.spicy, JSON.stringify(m.add)]);
   for (let i = 1; i <= 5; i++) await q('insert into tables (id, code) values ($1,$2)', [i, newCode()]);
-}).catch(e => { ready = null; throw e; });
+}
+// เปลี่ยนจากเมนูตัวอย่างเป็นเมนูจริงของร้าน ทำครั้งเดียว
+async function realMenu(q) {
+  await q(`alter table menu add column if not exists meat jsonb not null default '[]', add column if not exists ext boolean not null default false`);
+  for (const [name, price, desc] of samples) await q('delete from menu where name = $1 and price = $2 and "desc" = $3 and img is null', [name, price, desc]);
+  await q('update menu set n = n + $1', [MENU0.length]);
+  for (const [i, m] of MENU0.entries()) await q('insert into menu (n, name, price, cat, art, c, spicy, add, meat, ext) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,true)', [i + 1, m.name, low(m.meat), m.cat, m.art, m.c, m.spicy, JSON.stringify(m.add), JSON.stringify(m.meat)]);
+  await q(`insert into settings (k, v) values ('extras', $1), ('gone', '[]')`, [JSON.stringify(EXTRAS0)]);
+}
 
 /* ---------- รหัสเข้าใช้ ---------- */
 const hash = (p, salt = randomBytes(16).toString('hex')) => salt + ':' + scryptSync(p, salt, 32).toString('hex');
@@ -59,7 +70,9 @@ async function roleOf(req) {
 const pass = (p, min, label) => typeof p === 'string' && p.length >= min && p.length <= 100 ? p : bad(`${label}ต้องยาวอย่างน้อย ${min} ตัว`);
 
 /* ---------- อ่านข้อมูล ---------- */
-const MENU = `select id, n, name, "desc", price, cat, art, c, spicy, add, out, img from menu order by n, name`;
+const MENU = `select id, n, name, "desc", price, cat, art, c, spicy, add, meat, ext, out, img from menu order by n, name`;
+// extras = ผักและท็อปปิ้งที่ใช้ร่วมกันทุกเมนู, gone = ชื่อเนื้อสัตว์ ผัก ท็อปปิ้งที่หมด
+const shelf = async (run = q) => ({ extras: [], gone: [], ...Object.fromEntries((await run(`select k, v from settings where k in ('extras', 'gone')`)).map(x => [x.k, x.v])) });
 const ORDER = `select id, tbl as "table", q, name, items, total, status, reason, extract(epoch from at)*1000 as at from orders`;
 const fix = l => l.map(o => ({ ...o, at: Math.round(Number(o.at)), type: o.table ? 'table' : 'takeaway' }));
 const tableOf = async code => (await q('select id, called_at from tables where code = $1', [String(code)]))[0] || bad('QR นี้ใช้ไม่ได้แล้ว กรุณาเรียกพนักงาน', 404, 'table');
@@ -67,19 +80,19 @@ const tableOf = async code => (await q('select id, called_at from tables where c
 async function custState(u) {
   const code = u.searchParams.get('t'), ids = (u.searchParams.get('ids') || '').split(',').filter(x => UUID.test(x)).slice(0, 30), t = code ? await tableOf(code) : null;
   const recent = `(id = any($1::uuid[]) and status = 'cancelled' and end_at > now() - interval '30 minutes')`;
-  const [menu, orders] = await Promise.all([q(MENU), t
+  const [menu, more, orders] = await Promise.all([q(MENU), shelf(), t
     ? q(`${ORDER} where tbl = $2 and (status in ('new','cooking','done') or ${recent}) order by at`, [ids, t.id])
     : q(`${ORDER} where tbl is null and id = any($1::uuid[]) and (status in ('new','cooking','done') or ${recent}) order by at`, [ids])]);
-  return { menu, orders: fix(orders), table: t?.id || 0, calls: t?.called_at ? [{ table: t.id, at: +t.called_at }] : [] };
+  return { menu, ...more, orders: fix(orders), table: t?.id || 0, calls: t?.called_at ? [{ table: t.id, at: +t.called_at }] : [] };
 }
 async function staffState() {
   const [orders, tables] = await Promise.all([q(`${ORDER} where status in ('new','cooking','done') order by at`), q('select id, called_at from tables order by id')]);
   return { orders: fix(orders), tables: tables.map(t => ({ id: t.id })), calls: tables.filter(t => t.called_at).map(t => ({ table: t.id, at: +t.called_at })) };
 }
 async function ownerState() {
-  const [menu, tables] = await Promise.all([q(MENU), q('select id, code from tables order by id')]);
+  const [menu, more, tables] = await Promise.all([q(MENU), shelf(), q('select id, code from tables order by id')]);
   const host = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-  return { menu, tables, base: host ? 'https://' + host : '' };
+  return { menu, ...more, tables, base: host ? 'https://' + host : '' };
 }
 async function sales() {
   const D = `(paid_at at time zone 'Asia/Bangkok')::date`;
@@ -97,15 +110,18 @@ async function placeOrder(b, ip) {
     const [old] = await q('select q from orders where id = $1', [id]); if (old) return { q: old.q };
     const [{ n }] = await q(`select count(*)::int as n from orders where status = 'new' and ${t ? 'tbl = $1' : 'tbl is null and ip = $1'}`, [t ? t.id : ip]);
     if (n >= 10) bad('มีออเดอร์รอร้านรับอยู่หลายใบแล้ว กรุณารอสักครู่', 429);
-    const menu = await q('select id, name, price, spicy, add, out from menu where id = any($1::uuid[])', [b.items.map(i => uuid(i?.id))]);
+    const menu = await q('select id, name, price, spicy, add, meat, ext, out from menu where id = any($1::uuid[])', [b.items.map(i => uuid(i?.id))]), { extras, gone } = await shelf(q);
     // ราคาทั้งหมดมาจากฐานข้อมูล ไม่ใช้ราคาที่ส่งมาจากมือถือ
     const items = b.items.map(i => {
       const m = menu.find(x => x.id === i.id);
       if (!m || m.out) bad(m ? `${m.name} หมดแล้ว` : 'บางเมนูไม่มีขายแล้ว', 409, 'menu');
-      const names = Array.isArray(i.add) ? i.add : [], add = m.add.filter(a => names.includes(a.n));
+      const names = Array.isArray(i.add) ? i.add : [], meat = m.meat.find(x => x.n === i.meat);
+      if (m.meat.length && !meat) bad(`เลือกเนื้อสัตว์ของ${m.name}ใหม่อีกครั้ง`, 409, 'menu');
+      const add = [...m.add, ...(m.ext ? extras.filter(e => !m.add.some(a => a.n === e.n)) : [])].filter(a => names.includes(a.n));
+      const none = [meat, ...add].find(x => x && gone.includes(x.n)); if (none) bad(`${none.n}หมดแล้ว กรุณาเลือกใหม่`, 409, 'menu');
       if (add.length !== new Set(names).size) bad('ตัวเลือกของเมนูเปลี่ยนไป กรุณาเลือกใหม่', 409, 'menu');
       const spice = m.spicy ? (SPICE.includes(i.spice) ? i.spice : SPICE[2]) : '';
-      return { name: m.name, price: m.price + add.reduce((s, a) => s + a.p, 0), qty: int(i.qty, 1, 20), opt: [spice, ...add.map(a => a.n)].filter(Boolean).join(', '), note: text(i.note, 100) };
+      return { name: m.name + (meat ? ' ' + meat.n : ''), price: (meat ? meat.p : m.price) + add.reduce((s, a) => s + a.p, 0), qty: int(i.qty, 1, 20), opt: [spice, ...add.map(a => a.n)].filter(Boolean).join(', '), note: text(i.note, 100) };
     });
     const total = items.reduce((s, i) => s + i.price * i.qty, 0);
     if (total !== b.total) bad('ราคาเพิ่งเปลี่ยน กรุณาตรวจยอดอีกครั้ง', 409, 'menu');
@@ -143,13 +159,26 @@ const staff = {
   }),
   came: b => q('update tables set called_at = null where id = $1', [int(b.table, 1, 200)])
 };
+const priced = (l, max) => {
+  const r = (Array.isArray(l) ? l : []).slice(0, max).map(a => ({ n: text(a?.n, 40) || bad('ตัวเลือกไม่มีชื่อ'), p: int(a?.p, 0, 100000) }));
+  return new Set(r.map(a => a.n)).size === r.length ? r : bad('ตัวเลือกมีชื่อซ้ำกัน');
+};
 const owner = {
   async item(b) {
-    const add = (Array.isArray(b.add) ? b.add : []).slice(0, 20).map(a => ({ n: text(a?.n, 40) || bad('ของเพิ่มไม่มีชื่อ'), p: int(a?.p, 0, 100000) }));
-    const v = [text(b.name, 60) || bad('ใส่ชื่อเมนูก่อน'), text(b.desc, 120), int(b.price, 0, 100000), text(b.cat, 40) || bad('ใส่หมวดก่อน'), text(b.art, 20), /^#[0-9a-f]{6}$/i.test(b.c) ? b.c : '#d9601c', !!b.spicy, JSON.stringify(add), b.img ? uuid(b.img) : null, uuid(b.id)];
-    await q(`insert into menu (name, "desc", price, cat, art, c, spicy, add, img, id, n) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,(select coalesce(max(n),0)+1 from menu)) on conflict (id) do update set name=$1, "desc"=$2, price=$3, cat=$4, art=$5, c=$6, spicy=$7, add=$8, img=$9`, v);
+    const add = priced(b.add, 20), meat = priced(b.meat, 30);
+    const v = [text(b.name, 60) || bad('ใส่ชื่อเมนูก่อน'), text(b.desc, 120), meat.length ? low(meat) : int(b.price, 0, 100000), text(b.cat, 40) || bad('ใส่หมวดก่อน'), text(b.art, 20), /^#[0-9a-f]{6}$/i.test(b.c) ? b.c : '#d9601c', !!b.spicy, JSON.stringify(add), b.img ? uuid(b.img) : null, uuid(b.id), JSON.stringify(meat), !!b.ext];
+    await q(`insert into menu (name, "desc", price, cat, art, c, spicy, add, img, id, meat, ext, n) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,(select coalesce(max(n),0)+1 from menu)) on conflict (id) do update set name=$1, "desc"=$2, price=$3, cat=$4, art=$5, c=$6, spicy=$7, add=$8, img=$9, meat=$11, ext=$12`, v);
     await q(`delete from images where id not in (select img from menu where img is not null) and id <> $1`, [b.img || '00000000-0000-0000-0000-000000000000']);
   },
+  extras: b => tx(async q => {
+    const l = priced(b.extras, 80).map((x, i) => ({ g: text(b.extras[i].g, 40) || bad('ของเสริมไม่มีหมวด'), ...x }));
+    await q(`update settings set v = $1 where k = 'extras'`, [JSON.stringify(l)]);
+  }),
+  gone: b => tx(async q => {
+    const n = text(b.n, 40) || bad('ข้อมูลไม่ถูกต้อง'), [{ v }] = await q(`select v from settings where k = 'gone' for update`);
+    const l = v.filter(x => x !== n); if (b.gone) l.push(n);
+    await q(`update settings set v = $1 where k = 'gone'`, [JSON.stringify(l.slice(-200))]);
+  }),
   del: b => q('delete from menu where id = $1', [uuid(b.id)]),
   out: b => q('update menu set out = $2 where id = $1', [uuid(b.id), !!b.out]),
   async photo(b) {

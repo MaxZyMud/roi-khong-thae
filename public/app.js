@@ -8,7 +8,7 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('roi.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('roi.' + k, JSON.stringify(v)); } catch {} }
 };
-const S = { menu: null, orders: null, tables: [], calls: [], sales: null, base: '', h: '', role: '', gate: '', err: '', stale: '', cat: '', find: '', page: 'menu', tab: 'menu', cart: [], draft: null, sound: store.get('sound', true), paused: false, seen: new Set() };
+const S = { menu: null, extras: [], gone: [], orders: null, tables: [], calls: [], sales: null, base: '', h: '', role: '', gate: '', err: '', stale: '', cat: '', find: '', page: 'menu', tab: 'menu', cart: [], draft: null, sound: store.get('sound', true), paused: false, seen: new Set() };
 
 /* ---------- เส้นทาง ---------- */
 function route() {
@@ -37,12 +37,14 @@ const live = o => ['new', 'cooking', 'done'].includes(o.status);
 const ofTable = t => (S.orders || []).filter(o => live(o) && o.type === 'table' && num(o.table) === t);
 const who = o => o.type === 'table' ? 'โต๊ะ ' + num(o.table) : 'คิว ' + num(o.q);
 const pic = m => m.img && /^[\w-]+$/.test(m.img) ? `<img src="/api?a=img&id=${m.img}" alt="">` : art(m.art, m.c);
-const adds = m => Array.isArray(m.add) ? m.add : [];
+const own = m => Array.isArray(m.add) ? m.add : [], meats = m => Array.isArray(m.meat) ? m.meat : [];
+const adds = m => [...own(m), ...(m.ext ? S.extras.filter(e => !own(m).some(a => a.n === e.n)) : [])];
+const gone = n => S.gone.includes(n), noneLeft = m => m.out || meats(m).length > 0 && meats(m).every(x => gone(x.n));
 // ตะกร้าเก็บแค่รหัสเมนูกับตัวเลือก ราคาคิดจากเมนูล่าสุดเสมอ
 const cartLine = c => {
   const m = find(c.id); if (!m) return null;
-  const a = adds(m).filter(x => c.add.includes(x.n));
-  return { id: m.id, name: m.name, price: num(m.price) + a.reduce((s, x) => s + num(x.p), 0), qty: c.qty, opt: [c.spice, ...a.map(x => x.n)].filter(Boolean).join(', '), note: c.note, out: !!m.out };
+  const a = adds(m).filter(x => c.add.includes(x.n)), t = meats(m).find(x => x.n === c.meat);
+  return { id: m.id, name: m.name + (c.meat ? ' ' + c.meat : ''), price: num(t ? t.p : m.price) + a.reduce((s, x) => s + num(x.p), 0), qty: c.qty, opt: [c.spice, ...a.map(x => x.n)].filter(Boolean).join(', '), note: c.note, out: !!m.out || !!t !== meats(m).length > 0 || a.length < c.add.length || [t, ...a].some(x => x && gone(x.n)) };
 };
 const cart = () => S.cart.map(cartLine).filter(Boolean);
 const saveCart = () => store.set('cart.' + R.key, S.cart);
@@ -110,7 +112,7 @@ function take(d) {
   const known = S.orders && new Set(S.orders.map(o => o.id)), rang = S.calls.length, first = !S.orders;
   S.h = d.h;
   if (d.days) S.sales = d;
-  for (const k of ['menu', 'orders', 'calls']) if (d[k]) S[k] = d[k];
+  for (const k of ['menu', 'orders', 'calls', 'extras', 'gone']) if (d[k]) S[k] = d[k];
   if (Array.isArray(d.tables)) S.tables = d.tables;
   if (d.base != null) S.base = d.base;
   if (R.v === 'cust') R.table = d.table;
@@ -121,7 +123,7 @@ function take(d) {
 
 /* ---------- หน้าเริ่ม ---------- */
 const home = () => `
-<div class="hero"><div class="wrap"><div class="txt"><h1>หร่อยของแท่</h1><p>นั่งกินที่ร้าน สแกน QR บนโต๊ะเพื่อสั่งอาหาร</p><a class="door take" href="#takeaway"><b>สั่งกลับบ้าน</b><small>สั่งแล้วได้เลขคิว จ่ายและรับที่เคาน์เตอร์</small></a></div><div class="pic">${art('curry', '#e8871a')}</div></div></div>
+<div class="hero"><div class="wrap"><div class="txt"><h1>หรอยของแทร่</h1><p>นั่งกินที่ร้าน สแกน QR บนโต๊ะเพื่อสั่งอาหาร</p><a class="door take" href="#takeaway"><b>สั่งกลับบ้าน</b><small>สั่งแล้วได้เลขคิว จ่ายและรับที่เคาน์เตอร์</small></a></div><div class="pic">${art('curry', '#e8871a')}</div></div></div>
 <div class="wrap crew"><a href="#staff">เด็กเสิร์ฟ</a><a href="#owner">เจ้าของร้าน</a></div>`;
 
 /* ---------- หน้าลูกค้า ---------- */
@@ -147,7 +149,7 @@ function pMenu() {
   if (!cats.length) return '<p class="none">ร้านยังไม่ได้ใส่เมนู</p>';
   return `<input id="find" type="search" placeholder="ค้นหาเมนู" aria-label="ค้นหาเมนู" autocomplete="off" value="${esc(S.find)}">
 <nav class="cats" aria-label="หมวดอาหาร"><button data-a="cat" data-c="" aria-pressed="${!S.cat}">ทั้งหมด</button>${cats.map(x => `<button data-a="cat" data-c="${esc(x)}" aria-pressed="${S.cat === x}">${esc(x)}</button>`).join('')}</nav>
-${cats.filter(x => !S.cat || S.cat === x).map(x => `<section class="grp"><h2>${esc(x)}</h2>${items().filter(m => m.cat === x).map(m => `<button class="dish" data-a="pick" data-id="${esc(m.id)}" data-s="${esc(m.name + ' ' + m.desc)}" ${m.out ? 'disabled' : ''}><span class="ph">${pic(m)}</span><span class="nm"><b>${esc(m.name)}</b><small>${esc(m.desc)}</small></span><span class="end"><span class="pr num">฿${num(m.price)}</span>${m.out ? '<small>หมด</small>' : '<span class="plus" aria-hidden="true"></span>'}</span></button>`).join('')}</section>`).join('')}<p class="none" id="nofind" hidden>ไม่พบเมนูที่ค้นหา</p>`;
+${cats.filter(x => !S.cat || S.cat === x).map(x => `<section class="grp"><h2>${esc(x)}</h2>${items().filter(m => m.cat === x).map(m => `<button class="dish" data-a="pick" data-id="${esc(m.id)}" data-s="${esc(m.name + ' ' + m.desc)}" ${noneLeft(m) ? 'disabled' : ''}><span class="ph">${pic(m)}</span><span class="nm"><b>${esc(m.name)}</b><small>${esc(m.desc)}</small></span><span class="end"><span class="pr num">${meats(m).length > 1 ? '<small>เริ่ม</small> ' : ''}฿${num(m.price)}</span>${noneLeft(m) ? '<small>หมด</small>' : '<span class="plus" aria-hidden="true"></span>'}</span></button>`).join('')}</section>`).join('')}<p class="none" id="nofind" hidden>ไม่พบเมนูที่ค้นหา</p>`;
 }
 function filter() {
   const q = S.find.trim().toLowerCase(); let any = false;
@@ -157,14 +159,14 @@ function filter() {
 const cartRows = () => S.cart.map((x, i) => ({ i, l: cartLine(x) })).filter(x => x.l);
 function pCart() {
   const c = cartRows(); if (!c.length) return '<p class="none">ตะกร้ายังว่าง เลือกอาหารจากหน้าเมนูได้เลย</p>';
-  return `<form data-f="send"><h2>รายการที่จะสั่ง</h2>${c.map(({ i, l }) => `<div class="card line"><div><b>${esc(l.name)}</b><small>${esc([l.opt, l.note].filter(Boolean).join(' · '))}</small>${l.out ? '<span class="bad">หมดแล้ว กรุณาเอาออก</span>' : `<span class="num">${baht(l.price * l.qty)}</span>`}</div><div class="qty"><button type="button" data-a="cq" data-i="${i}" data-d="-1" aria-label="ลด ${esc(l.name)}">−</button><b>${l.qty}</b><button type="button" data-a="cq" data-i="${i}" data-d="1" aria-label="เพิ่ม ${esc(l.name)}">+</button></div></div>`).join('')}
+  return `<form data-f="send"><h2>รายการที่จะสั่ง</h2>${c.map(({ i, l }) => `<div class="card line"><div><b>${esc(l.name)}</b><small>${esc([l.opt, l.note].filter(Boolean).join(' · '))}</small>${l.out ? '<span class="bad">มีของหมดหรือเมนูเปลี่ยน กรุณาเอาออกแล้วเลือกใหม่</span>' : `<span class="num">${baht(l.price * l.qty)}</span>`}</div><div class="qty"><button type="button" data-a="cq" data-i="${i}" data-d="-1" aria-label="ลด ${esc(l.name)}">−</button><b>${l.qty}</b><button type="button" data-a="cq" data-i="${i}" data-d="1" aria-label="เพิ่ม ${esc(l.name)}">+</button></div></div>`).join('')}
 ${R.table ? '' : `<label>ชื่อผู้รับ<input id="cname" maxlength="40" required autocomplete="given-name" value="${esc(store.get('name', ''))}"></label>`}
 <div class="tot"><span>รวม</span><b class="num">${baht(sum(c.map(x => x.l)))}</b></div><p class="mut">จ่ายเงินที่เคาน์เตอร์</p><button class="go" ${c.some(x => x.l.out) ? 'disabled' : ''}>ส่งออเดอร์</button></form>`;
 }
 const calling = t => S.calls.find(c => c.table === t);
 function customer() {
   const c = cart(), n = c.reduce((a, i) => a + i.qty, 0), act = mine().filter(live).length;
-  return `<div class="phone"><header class="top"><h1>หร่อยของแท่</h1></header>
+  return `<div class="phone"><header class="top"><h1>หรอยของแทร่</h1></header>
 <div class="body"><div class="row pills"><span class="where">${R.table ? 'โต๊ะ ' + R.table : 'สั่งกลับบ้าน'}</span>${R.table ? `<button class="call sp" data-a="call" ${calling(R.table) ? 'disabled' : ''}>${icon('bell')}${calling(R.table) ? 'เรียกแล้ว รอสักครู่' : 'เรียกพนักงาน'}</button>` : ''}</div>
 ${{ menu: pMenu, cart: pCart, orders: pOrders }[S.page]()}</div>
 <div class="foot">${n && S.page === 'menu' ? `<button class="go see" data-a="page" data-p="cart"><span class="cnt">${n}</span><span>ดูตะกร้า</span><span class="sp num">฿${sum(c)}</span></button>` : ''}<nav class="nav" aria-label="เมนูหลัก">${[['menu', 'เมนู', 0], ['cart', 'ตะกร้า', n], ['orders', 'ออเดอร์', act]].map(([k, t, b]) => `<button data-a="page" data-p="${k}" ${S.page === k ? 'aria-current="page"' : ''}>${icon(k)}${t}${b ? `<i class="num">${b}</i>` : ''}</button>`).join('')}</nav></div></div>`;
@@ -173,24 +175,26 @@ function open(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); dlg.
 let picked;
 function pickPrice() {
   const f = dlg.querySelector('form'), m = find(picked.id); if (!m) return;
-  picked.add = [...f.querySelectorAll('[name=add]:checked')].map(x => x.value);
-  $('#pq').textContent = picked.qty;
-  $('#pgo').textContent = 'ใส่รายการ ' + baht((num(m.price) + adds(m).filter(a => picked.add.includes(a.n)).reduce((s, a) => s + num(a.p), 0)) * picked.qty);
+  picked.add = [...f.querySelectorAll('[name=add]:checked')].map(x => x.value); picked.meat = f.querySelector('[name=meat]:checked')?.value || '';
+  const t = meats(m).find(x => x.n === picked.meat), go = $('#pgo'); $('#pq').textContent = picked.qty;
+  go.textContent = meats(m).length && !t ? 'เลือกเนื้อสัตว์ก่อน' : 'ใส่รายการ ' + baht((num(t ? t.p : m.price) + adds(m).filter(a => picked.add.includes(a.n)).reduce((s, a) => s + num(a.p), 0)) * picked.qty);
 }
 function pick(id) {
-  const m = find(id); if (!m) return; if (m.out) return toast('เมนูนี้เพิ่งหมด'); picked = { id, qty: 1, add: [] };
+  const m = find(id); if (!m) return; if (noneLeft(m)) return toast('เมนูนี้เพิ่งหมด'); picked = { id, qty: 1, add: [], meat: '' };
+  const chip = (type, name, a, price) => `<label class="chip"><input type="${type}" name="${name}" value="${esc(a.n)}" ${gone(a.n) ? 'disabled' : ''} ${type === 'radio' ? 'required' : ''}><span>${esc(a.n)} ${gone(a.n) ? 'หมด' : price}</span></label>`;
   open(`<form data-f="add"><div class="big">${pic(m)}</div><div><h2 id="dlgt">${esc(m.name)}</h2><p class="mut">${esc(m.desc)}</p></div>
+${meats(m).length ? `<fieldset id="pmeat"><legend>เลือกเนื้อสัตว์</legend><div class="chips">${meats(m).map(a => chip('radio', 'meat', a, '฿' + num(a.p))).join('')}</div></fieldset>` : ''}
 ${m.spicy ? `<fieldset><legend>ความเผ็ด</legend><div class="chips">${['ไม่เผ็ด', 'เผ็ดน้อย', 'เผ็ดกลาง', 'เผ็ดแบบใต้'].map((s, i) => `<label class="chip"><input type="radio" name="spice" value="${s}" ${i === 2 ? 'checked' : ''}><span>${s}</span></label>`).join('')}</div></fieldset>` : ''}
-${adds(m).length ? `<fieldset><legend>เพิ่ม</legend><div class="chips">${adds(m).map(a => `<label class="chip"><input type="checkbox" name="add" value="${esc(a.n)}"><span>${esc(a.n)} +${num(a.p)}</span></label>`).join('')}</div></fieldset>` : ''}
+${[...new Set(adds(m).map(a => a.g || 'เพิ่ม'))].map(g => `<fieldset><legend>${esc(g)}</legend><div class="chips">${adds(m).filter(a => (a.g || 'เพิ่ม') === g).map(a => chip('checkbox', 'add', a, '+' + num(a.p))).join('')}</div></fieldset>`).join('')}
 <label>หมายเหตุ <small>(ถ้ามี)</small><input id="pnote" maxlength="100" placeholder="เช่น ไม่ใส่ผักชี แพ้กุ้ง"></label>
-<div class="act"><div class="qty"><button type="button" data-a="pq" data-d="-1" aria-label="ลดจำนวน">−</button><b id="pq">1</b><button type="button" data-a="pq" data-d="1" aria-label="เพิ่มจำนวน">+</button></div><button class="go" id="pgo"></button></div><button type="button" class="quiet" data-a="close">ปิด</button></form>`);
+<div class="act stick"><div class="qty"><button type="button" data-a="pq" data-d="-1" aria-label="ลดจำนวน">−</button><b id="pq">1</b><button type="button" data-a="pq" data-d="1" aria-label="เพิ่มจำนวน">+</button></div><button class="go" id="pgo"></button></div><button type="button" class="quiet" data-a="close">ปิด</button></form>`);
   pickPrice();
 }
 let sending; // ตะกร้าเดิมใช้รหัสออเดอร์เดิม กดส่งซ้ำจึงไม่เกิดออเดอร์ซ้อน
 async function send(f) {
   const l = cart(); if (!l.length || l.some(i => i.out)) return render();
   const name = R.table ? '' : $('#cname').value.trim(); if (!R.table && !name) return $('#cname').focus();
-  const key = R.key, body = { t: R.code || '', name, items: S.cart.filter(c => find(c.id)).map(({ id, qty, add, spice, note }) => ({ id, qty, add, spice, note })), total: sum(l) }, mark = key + JSON.stringify(body);
+  const key = R.key, body = { t: R.code || '', name, items: S.cart.filter(c => find(c.id)).map(({ id, qty, meat, add, spice, note }) => ({ id, qty, meat, add, spice, note })), total: sum(l) }, mark = key + JSON.stringify(body);
   if (sending?.mark !== mark) sending = { mark, id: crypto.randomUUID() };
   store.set('mine', [...store.get('mine', []).filter(x => x !== sending.id).slice(-28), sending.id]);
   let q;
@@ -214,7 +218,7 @@ const ticket = o => `<article class="tick ${S.seen.has(o.id) ? '' : 'fresh'}"><h
 function staff() {
   const o = (S.orders || []).slice().sort((a, b) => a.at - b.at);
   const L = [['new', 'ออเดอร์ใหม่', o.filter(x => x.status === 'new'), 'ยังไม่มีออเดอร์ใหม่'], ['', 'กำลังทำ', o.filter(x => x.status === 'cooking'), 'ไม่มีรายการค้างในครัว'], ['', 'รอลูกค้ามารับ', o.filter(x => x.status === 'done' && x.type === 'takeaway'), 'ไม่มีของรอรับ']];
-  return `<header class="head"><div class="wrap"><b>หร่อยของแท่</b><span>เด็กเสิร์ฟ</span><button class="sp" data-a="slipBox">${`ตั้งค่าใบครัว: ${slipSet().on ? 'เปิด' : 'ปิด'}`}</button><button data-a="sound" aria-pressed="${S.sound && audible()}">${S.sound && audible() ? 'เสียงเตือนเปิดอยู่' : 'เปิดเสียงเตือน'}</button><button data-a="out">ออก</button></div></header>
+  return `<header class="head"><div class="wrap"><b>หรอยของแทร่</b><span>เด็กเสิร์ฟ</span><button class="sp" data-a="slipBox">${`ตั้งค่าใบครัว: ${slipSet().on ? 'เปิด' : 'ปิด'}`}</button><button data-a="sound" aria-pressed="${S.sound && audible()}">${S.sound && audible() ? 'เสียงเตือนเปิดอยู่' : 'เปิดเสียงเตือน'}</button><button data-a="out">ออก</button></div></header>
 ${S.sound && !audible() ? `<button class="mute" data-a="sound">${why === 'file' ? `เล่นเสียงเตือนไม่ได้ แตะเพื่อลองใหม่ <small>${esc(detail)} · Chrome ${(UA.match(/Chrome\/(\d+)/) || [])[1] || '?'}</small>` : 'ยังไม่มีเสียงเตือน แตะที่นี่เพื่อเปิดเสียง'}</button>` : ''}${S.calls.map(c => `<div class="ring"><b>โต๊ะ ${num(c.table)} เรียกพนักงาน</b><span>${time(c.at)}</span><button data-a="came" data-t="${c.table}">ไปหาแล้ว</button></div>`).join('')}
 <div class="floor"><div class="lanes">${L.map(([c, t, l, e]) => `<section class="lane ${c}"><h2>${t}<span class="num">${l.length}</span></h2>${l.map(ticket).join('') || `<p class="none">${e}</p>`}</section>`).join('')}</div>
 <aside class="tabs"><h2>โต๊ะ</h2><div>${S.tables.map(({ id }) => { const l = ofTable(id), w = l.filter(x => x.status !== 'done').length; return `<button class="tb ${l.length ? 'busy' : ''}" data-a="bill" data-t="${id}" ${l.length ? '' : 'disabled'}><i>${id}</i><span>${l.length ? 'ดูบิล' : 'ว่าง'}<small>${l.length ? (w ? `ค้างเสิร์ฟ ${w}` : 'เสิร์ฟครบแล้ว') : ''}</small></span><span class="num">${l.length ? baht(l.reduce((a, x) => a + num(x.total), 0)) : ''}</span></button>`; }).join('')}</div></aside></div>`;
@@ -311,9 +315,13 @@ const saveSlip = () => store.set('slip2', { on: $('#son').checked, mm: +dlg.quer
 /* ---------- หน้าเจ้าของร้าน ---------- */
 function owner() {
   const t = { menu: 'เมนู', qr: 'QR โต๊ะ', sales: 'ยอดขาย', pass: 'รหัสเข้าใช้' };
-  return `<header class="head"><div class="wrap"><b>หร่อยของแท่</b>${Object.entries(t).map(([k, v]) => `<button data-a="tab" data-k="${k}" aria-pressed="${S.tab === k}">${v}</button>`).join('')}<button class="sp" data-a="out">ออก</button></div></header><div class="wrap pane">${{ menu: oMenu, qr: oQr, sales: oSales, pass: oPass }[S.tab]()}</div>`;
+  return `<header class="head"><div class="wrap"><b>หรอยของแทร่</b>${Object.entries(t).map(([k, v]) => `<button data-a="tab" data-k="${k}" aria-pressed="${S.tab === k}">${v}</button>`).join('')}<button class="sp" data-a="out">ออก</button></div></header><div class="wrap pane">${{ menu: oMenu, qr: oQr, sales: oSales, pass: oPass }[S.tab]()}</div>`;
 }
-const oMenu = () => `<div class="row"><h2>เมนู ${items().length} รายการ</h2><button class="go sp" data-a="edit">เพิ่มเมนู</button></div>${[...new Set(items().map(m => m.cat))].map(c => `<h3 style="margin-top:22px">${esc(c)}</h3>${items().filter(m => m.cat === c).map(m => `<div class="mrow"><span class="ph">${pic(m)}</span><div><b>${esc(m.name)}</b><small style="display:block">${esc(m.desc)}</small></div><b class="num">${baht(m.price)}</b><label class="sw"><input type="checkbox" data-c="out" data-id="${esc(m.id)}" ${m.out ? 'checked' : ''}>ของหมด</label><button data-a="edit" data-id="${esc(m.id)}">แก้ไข</button></div>`).join('')}`).join('')}`;
+const stock = () => [['เนื้อสัตว์', [...new Set(items().flatMap(meats).map(x => x.n).filter(n => !n.startsWith('ไม่')))]], ...groups().map(g => [g, S.extras.filter(x => x.g === g).map(x => x.n)])].filter(x => x[1].length);
+const groups = () => [...new Set(S.extras.map(x => x.g))];
+const oMenu = () => `<div class="row"><h2>เมนู ${items().length} รายการ</h2><button class="go sp" data-a="edit">เพิ่มเมนู</button></div>
+<section class="stock"><h3>วัตถุดิบหมดวันนี้</h3><p class="mut">แตะชื่อที่หมด ลูกค้าจะเลือกไม่ได้ทุกเมนู แตะอีกครั้งเมื่อมีของ</p>${stock().map(([g, l]) => `<h4>${esc(g)}</h4><div class="chips">${l.map(n => `<button data-a="gone" data-n="${esc(n)}" aria-pressed="${gone(n)}">${esc(n)}${gone(n) ? ' หมด' : ''}</button>`).join('')}</div>`).join('')}<button data-a="extras">แก้ผัก ท็อปปิ้ง และราคา</button></section>
+${[...new Set(items().map(m => m.cat))].map(c => `<h3 style="margin-top:22px">${esc(c)}</h3>${items().filter(m => m.cat === c).map(m => `<div class="mrow"><span class="ph">${pic(m)}</span><div><b>${esc(m.name)}</b><small style="display:block">${esc(m.desc)}</small></div><b class="num">${meats(m).length > 1 ? '<small>เริ่ม</small> ' : ''}${baht(m.price)}</b><label class="sw"><input type="checkbox" data-c="out" data-id="${esc(m.id)}" ${m.out ? 'checked' : ''}>ของหมด</label><button data-a="edit" data-id="${esc(m.id)}">แก้ไข</button></div>`).join('')}`).join('')}`;
 const link = k => (S.base || location.origin) + '/#' + k;
 function qr(k) { const q = qrcode(0, 'M'); q.addData(link(k)); q.make(); return q; }
 const spots = () => [...S.tables.map(t => ['t-' + t.code, 'โต๊ะ ' + t.id, t.id]), ['takeaway', 'สั่งกลับบ้าน', 0]];
@@ -322,7 +330,7 @@ const oPass = () => `<form class="pin" style="padding-block:0" data-f="pass"><h2
 async function png({ k, n }) {
   const q = qr(k), c = document.createElement('canvas'), N = q.getModuleCount(), x = c.getContext('2d'), s = Math.floor(680 / N), m = (800 - s * N) / 2;
   c.width = 800; c.height = 1080; x.fillStyle = '#fff'; x.fillRect(0, 0, 800, 1080); x.fillStyle = '#c4261b'; x.fillRect(0, 0, 800, 210);
-  x.fillStyle = '#fff'; x.textAlign = 'center'; x.font = '60px Chonburi,sans-serif'; x.fillText('หร่อยของแท่', 400, 130); x.fillStyle = '#24180d';
+  x.fillStyle = '#fff'; x.textAlign = 'center'; x.font = '60px Chonburi,sans-serif'; x.fillText('หรอยของแทร่', 400, 130); x.fillStyle = '#24180d';
   for (let r = 0; r < N; r++) for (let i = 0; i < N; i++) if (q.isDark(r, i)) x.fillRect(m + i * s, 250 + r * s, s, s);
   x.font = '700 64px "IBM Plex Sans Thai",sans-serif'; x.fillText(n, 400, 1030);
   const data = await new Promise(r => c.toBlob(r, 'image/png'));
@@ -342,19 +350,37 @@ function editor(d) {
 ${'<label>รูปอาหาร<input id="efile" type="file" accept="image/jpeg,image/png,image/webp"></label>'}${d.img ? '<button type="button" data-a="noimg">ใช้ภาพวาดแทนรูปถ่าย</button>' : ''}
 <label>ชื่อเมนู<input id="ename" data-k="name" required maxlength="60" value="${esc(d.name)}"></label>
 <label>คำอธิบาย<input id="edesc" data-k="desc" maxlength="120" value="${esc(d.desc)}"></label>
-<label>ราคา (บาท)<input id="eprice" data-k="price" required inputmode="numeric" pattern="[0-9]+" title="ใส่เป็นตัวเลข" value="${esc(d.price)}"></label>
+<label>เนื้อสัตว์ให้เลือก <small>บรรทัดละอย่าง ตามด้วยราคาทั้งจาน เช่น หมู 45 เว้นว่างถ้าเมนูนี้มีราคาเดียว</small><textarea id="emeat" data-k="meatt" rows="6">${esc(d.meatt)}</textarea></label>
+<label>ราคา (บาท) <small>ใช้เมื่อไม่มีเนื้อสัตว์ให้เลือก</small><input id="eprice" data-k="price" inputmode="numeric" pattern="[0-9]+" title="ใส่เป็นตัวเลข" value="${esc(d.price)}"></label>
 <label>หมวด<input id="ecat" data-k="cat" required maxlength="40" list="cl" value="${esc(d.cat)}"><datalist id="cl">${[...new Set(items().map(m => m.cat))].map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
 <label>ของเพิ่ม <small>บรรทัดละอย่าง ตามด้วยราคา เช่น ไข่ดาว 10</small><textarea id="eadd" data-k="addt" rows="3">${esc(d.addt)}</textarea></label>
+<label class="sw"><input id="eext" type="checkbox" data-k="ext" ${d.ext ? 'checked' : ''}>ให้เลือกผักและท็อปปิ้งเสริมได้</label>
 <label class="sw"><input id="espicy" type="checkbox" data-k="spicy" ${d.spicy ? 'checked' : ''}>ให้ลูกค้าเลือกความเผ็ด</label>
 <fieldset><legend>ภาพวาดเมื่อยังไม่มีรูป</legend><div class="chips">${Object.entries(KINDS).map(([k, n]) => `<label class="chip"><input type="radio" name="art" data-k="art" value="${k}" ${d.art === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></fieldset>
 <p class="bad" id="eerr"></p><div class="act"><button class="ok">บันทึก</button><button type="button" data-a="close">ไม่บันทึก</button></div>${d.id ? '<button type="button" class="quiet" data-a="del">ลบเมนูนี้</button>' : ''}</form>`);
 }
+// อ่านรายการแบบบรรทัดละอย่าง คืนข้อความเมื่อผิด
+function parse(t) {
+  const l = [];
+  for (const s of String(t || '').split('\n').map(s => s.trim()).filter(Boolean)) {
+    const m = s.match(/^(.+?)\s+(\d+)(?:\s*บาท)?$/); if (!m) return `"${s}" ยังไม่มีราคาต่อท้าย`;
+    if (l.some(a => a.n === m[1])) return `"${m[1]}" มีชื่อซ้ำกัน`; l.push({ n: m[1], p: +m[2] });
+  }
+  return l;
+}
+const lined = l => l.map(a => a.n + ' ' + a.p).join('\n');
+const extrasBox = () => open(`<form data-f="extras"><h2 id="dlgt">ผักและท็อปปิ้ง</h2><p class="mut">บรรทัดละอย่าง ตามด้วยราคา ใช้ร่วมกันทุกเมนูที่เปิดให้เลือก</p>${[...new Set([...groups(), 'เสริมผัก', 'ท็อปปิ้ง'])].map(g => `<label>${esc(g)}<textarea data-g="${esc(g)}" rows="8">${esc(lined(S.extras.filter(x => x.g === g)))}</textarea></label>`).join('')}<p class="bad" id="eerr"></p><div class="act"><button class="ok">บันทึก</button><button type="button" data-a="close">ไม่บันทึก</button></div></form>`);
+async function saveExtras(f) {
+  const l = [];
+  for (const t of f.querySelectorAll('textarea')) { const r = parse(t.value); if (typeof r === 'string') return $('#eerr').textContent = r; l.push(...r.map(x => ({ g: t.dataset.g, ...x }))); }
+  if (await attempt(() => api('extras', { extras: l }), f.querySelector('.ok'))) { dlg.close(); toast('บันทึกแล้ว'); }
+}
 async function saveItem(f) {
-  const d = S.draft, bad = [], add = String(d.addt || '').split('\n').map(s => s.trim()).filter(Boolean).map(s => { const m = s.match(/^(.+?)\s+(\d+)(?:\s*บาท)?$/); if (!m) bad.push(s); return m && { n: m[1], p: +m[2] }; });
-  if (bad.length) return $('#eerr').textContent = `ของเพิ่ม "${bad[0]}" ยังไม่มีราคาต่อท้าย`;
-  if (new Set(add.map(a => a.n)).size < add.length) return $('#eerr').textContent = 'ของเพิ่มมีชื่อซ้ำกัน';
+  const d = S.draft, l = [parse(d.addt), parse(d.meatt)], err = l.find(x => typeof x === 'string');
+  if (err) return $('#eerr').textContent = err;
+  const [add, meat] = l; if (!meat.length && !/^\d+$/.test(d.price)) return $('#eerr').textContent = 'ใส่ราคาเป็นตัวเลข หรือใส่เนื้อสัตว์พร้อมราคา';
   d.key ||= d.id || crypto.randomUUID();
-  if (await attempt(() => api('item', { id: d.key, name: d.name, desc: d.desc, price: +d.price, cat: d.cat, art: d.art, c: d.c, spicy: !!d.spicy, add, img: d.img || null }), f.querySelector('.ok'))) { dlg.close(); toast('บันทึกเมนูแล้ว'); }
+  if (await attempt(() => api('item', { id: d.key, name: d.name, desc: d.desc, price: +d.price || 0, meat, ext: !!d.ext, cat: d.cat, art: d.art, c: d.c, spicy: !!d.spicy, add, img: d.img || null }), f.querySelector('.ok'))) { dlg.close(); toast('บันทึกเมนูแล้ว'); }
 }
 async function upload(input) {
   const file = input.files[0]; if (!file) return; const d = S.draft, err = $('#eerr'), btn = dlg.querySelector('.ok'); err.textContent = 'กำลังอัปโหลดรูป…'; btn.disabled = true;
@@ -381,7 +407,7 @@ const A = {
   wake: () => { S.paused = false; touched = Date.now(); render(); poll(); },
   print: () => { document.body.classList.remove('slip'); $('#page').textContent = ''; window.print(); },
   slipBox, reprint: d => slip([order(d.id)].filter(Boolean), 'พิมพ์ซ้ำ'),
-  slipTest: async () => { saveSlip(); const m = $('#smsg b'); m.textContent = 'กำลังส่ง…'; const went = await slip([{ type: 'table', table: 1, at: Date.now(), items: [{ name: 'ข้าวกะเพราไก่ไข่ดาว', qty: 2, opt: 'เผ็ดน้อย, พิเศษ', note: 'ไม่ใส่ถั่วฝักยาว' }, { name: 'ชาเย็น', qty: 1 }] }], 'ทดสอบ'); if (slipSet().via !== 'rawbt') m.textContent = ''; else m.textContent = went ? 'ส่งถึง RawBT แล้ว ถ้ากระดาษไม่ออก ให้เปิดแอป RawBT แล้วเลือกเครื่องพิมพ์ InnerPrinter' : 'RawBT ยังไม่เปิดขึ้นมา ตรวจว่าติดตั้งแล้ว และเปิดหน้านี้ใน Chrome'; },
+  slipTest: async () => { saveSlip(); const m = $('#smsg b'); m.textContent = 'กำลังส่ง…'; const went = await slip([{ type: 'table', table: 1, at: Date.now(), items: [{ name: 'ผัดกระเพรา หมูกรอบ', qty: 2, opt: 'เผ็ดน้อย, คลุกข้าว, ไข่ดาว', note: 'ไม่ใส่ถั่วฝักยาว' }, { name: 'สุกี้น้ำ ทะเล', qty: 1 }] }], 'ทดสอบ'); if (slipSet().via !== 'rawbt') m.textContent = ''; else m.textContent = went ? 'ส่งถึง RawBT แล้ว ถ้ากระดาษไม่ออก ให้เปิดแอป RawBT แล้วเลือกเครื่องพิมพ์ InnerPrinter' : 'RawBT ยังไม่เปิดขึ้นมา ตรวจว่าติดตั้งแล้ว และเปิดหน้านี้ใน Chrome'; },
   addTable: (d, e) => attempt(() => api('addTable'), e), delTable: (d, e) => attempt(() => api('delTable'), e),
   recode: d => { recodeId = +d.t; confirmBox(`เปลี่ยน QR โต๊ะ ${d.t}?`, 'แผ่น QR เดิมจะใช้ไม่ได้ทันที ต้องพิมพ์แผ่นใหม่ไปวางที่โต๊ะ', 'recode2', 'เปลี่ยน QR'); },
   recode2: async (d, e) => { if (await attempt(() => api('recode', { table: recodeId }), e)) dlg.close(); },
@@ -392,7 +418,8 @@ const A = {
   cut: (d, e) => attempt(() => api('cut', { id: d.id, n: +d.n, cut: !!d.v }), e),
   bill: d => { bill = d.t ? { t: +d.t } : { id: d.id }; showBill(); },
   tab: d => { S.tab = d.k; S.h = ''; render(); scrollTo(0, 0); poll(); }, png,
-  edit: d => { const m = d.id && find(d.id); editor(m ? { ...m, addt: adds(m).map(a => a.n + ' ' + a.p).join('\n') } : { name: '', desc: '', price: '', cat: '', art: 'stir', c: '#2f7a43', addt: '' }); },
+  edit: d => { const m = d.id && find(d.id); editor(m ? { ...m, addt: lined(own(m)), meatt: lined(meats(m)) } : { ext: true, meatt: '', name: '', desc: '', price: '', cat: '', art: 'stir', c: '#2f7a43', addt: '' }); },
+  extras: extrasBox, gone: (d, e) => attempt(() => api('gone', { n: d.n, gone: e.getAttribute('aria-pressed') !== 'true' }), e),
   noimg: (d, e) => { S.draft.img = ''; $('#epic').innerHTML = pic(S.draft); e.remove(); },
   del: () => confirmBox(`ลบ ${S.draft.name}?`, 'ลบแล้วเรียกคืนไม่ได้ ถ้าแค่ของหมดให้ติ๊กของหมดแทน', 'del2', 'ลบเมนู'),
   del2: async (d, e) => { if (await attempt(() => api('del', { id: S.draft.id }), e)) dlg.close(); },
@@ -408,7 +435,7 @@ async function enter(f, a, body) {
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target;
   ({
-    add: () => { pickPrice(); const c = { ...picked, spice: f.querySelector('[name=spice]:checked')?.value || '', note: $('#pnote').value.trim() }, same = S.cart.find(x => x.id === c.id && x.spice === c.spice && x.note === c.note && x.add.join() === c.add.join()); if (same) same.qty = Math.min(20, same.qty + c.qty); else S.cart.push(c); saveCart(); dlg.close(); render(); },
+    add: () => { pickPrice(); const c = { ...picked, spice: f.querySelector('[name=spice]:checked')?.value || '', note: $('#pnote').value.trim() }, same = S.cart.find(x => x.id === c.id && x.meat === c.meat && x.spice === c.spice && x.note === c.note && x.add.join() === c.add.join()); if (same) same.qty = Math.min(20, same.qty + c.qty); else S.cart.push(c); saveCart(); dlg.close(); render(); },
     send: () => send(f),
     login: () => enter(f, 'login', { role: R.v, pass: $('#pin').value }),
     setup: () => enter(f, 'setup', { owner: $('#pin').value, staff: $('#pin2').value }),
@@ -419,7 +446,7 @@ document.addEventListener('submit', e => {
       else if (dlg.open) showBill();
     },
     slip: () => { saveSlip(); dlg.close(); render(); },
-    item: () => saveItem(f)
+    item: () => saveItem(f), extras: () => saveExtras(f)
   })[f.dataset.f]?.();
 });
 document.addEventListener('input', e => {
@@ -427,7 +454,7 @@ document.addEventListener('input', e => {
   if (t.id === 'cash') { const v = +t.value.replace(/\D/g, ''); $('#chg').textContent = !v ? '' : v < bill.total ? 'ยังขาด ' + baht(bill.total - v) : 'เงินทอน ' + baht(v - bill.total); }
   if (t.id === 'find') { S.find = t.value; filter(); }
   if (t.id === 'cname') store.set('name', t.value);
-  if (t.name === 'add') pickPrice();
+  if (t.name === 'add' || t.name === 'meat') pickPrice();
   if (t.dataset.k && S.draft) { S.draft[t.dataset.k] = t.type === 'checkbox' ? t.checked : t.value; if (t.name === 'art') $('#epic').innerHTML = pic(S.draft); }
 });
 document.addEventListener('change', e => {
