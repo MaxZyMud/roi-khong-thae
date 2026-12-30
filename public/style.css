@@ -104,7 +104,7 @@ fieldset{border:0;padding:0;margin:0}legend{font-weight:600;padding:0;margin-bot
 .tb{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;text-align:left;margin-top:8px;padding:10px 14px}
 .tb i{font:700 28px/1.2 "IBM Plex Sans Thai",sans-serif}.tb.busy{background:var(--gold);border-color:var(--ink)}.tb small{display:block;font-weight:400}.tb.busy small{color:var(--ink)}.tb:disabled{opacity:1;color:var(--mut)}
 .pane{padding-block:24px 60px}
-.mrow{display:grid;grid-template-columns:76px minmax(0,1fr) 80px auto auto;gap:14px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.mrow .ph{width:76px;height:64px;border-radius:10px}
+.mrow{display:grid;grid-template-columns:76px minmax(0,1fr) 120px auto auto;gap:14px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.mrow .ph{width:76px;height:64px;border-radius:10px}
 .sw{display:flex;align-items:center;gap:8px;font-weight:500;min-height:44px;cursor:pointer}.sw input{width:22px;min-height:22px;height:22px;accent-color:var(--red)}
 .qrs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:20px;margin-top:20px}
 .qr{border:2px solid var(--ink);border-radius:14px;overflow:hidden;text-align:center;background:#fff}.qr h3{background:var(--red);color:#fff;padding:10px;font-size:24px}.qr svg{width:100%;height:auto;display:block;padding:6px}.qr button{margin:0 12px 14px}.qr a{display:block;padding:4px 10px 10px}
@@ -138,3 +138,17 @@ body:has(.phone) #toast{bottom:auto;top:12px}
 .stick{position:sticky;bottom:0;z-index:1;background:#fff;margin:0 -20px;padding:12px 20px;border-top:1px solid var(--line)}
 .pr small{font-weight:500}
 .stock{background:var(--soft);border-radius:14px;padding:16px;margin-top:16px}.stock h4{margin:12px 0 6px;font-size:15px}.stock .chips+button{margin-top:16px}.stock [aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
+
+/* ทานที่ร้านหรือกลับบ้าน (QR โต๊ะ) */
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#fff;border:1px solid var(--red);border-radius:12px;padding:4px;margin-bottom:12px}.seg button{border:0;border-radius:9px}.seg [aria-pressed=true]{background:var(--red);color:#fff}
+.pickmode{display:grid;gap:12px}.pickmode button{padding:20px;text-align:left;border-radius:14px;border:2px solid var(--red)}.pickmode b{display:block;font-size:21px;color:var(--red)}
+.box{display:inline-block;margin-left:6px;padding:0 8px;border-radius:6px;background:var(--leaf);color:#fff;font-style:normal;font-size:13px;font-weight:600;white-space:nowrap}
+.mode{font-weight:700;color:var(--red)}
+
+/* เด็กเสิร์ฟเพิ่มออเดอร์แทนลูกค้า */
+.spots{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.spots a{display:grid;place-content:center;text-align:center;min-height:76px;border:2px solid var(--red);border-radius:12px;font-size:19px;font-weight:700;text-decoration:none}.spots small{display:block;font-weight:400}.spots .wide{grid-column:1/-1;background:var(--leaf);border-color:var(--leaf);color:#fff}
+.desk{max-width:1100px}.desk .top{display:flex;align-items:center;justify-content:space-between;gap:12px}.desk .top a{border:1px solid #fff;border-radius:10px;padding:9px 16px;font-weight:600;text-decoration:none}
+a.mute{display:block;text-decoration:none}
+@media(min-width:760px){.desk .grp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}.desk .grp[hidden]{display:none}.desk .grp h2{grid-column:1/-1}}
+a.mute{text-align:center;padding:14px;font-weight:600}.head .go{background:var(--red);border-color:var(--red)}
+.phone.desk .foot{max-width:1100px}.desk .nav{grid-template-columns:repeat(2,1fr)}

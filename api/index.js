@@ -15,6 +15,8 @@ const text = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim()
 const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : bad('ตัวเลขไม่ถูกต้อง');
 const newCode = () => randomBytes(6).toString('hex');
 const low = l => Math.min(...l.map(x => x.p));
+// ราคามีสองแบบ: p กินที่ร้าน, h กลับบ้าน ถ้าไม่มี h แปลว่าราคาเท่ากัน
+const cost = (x, home) => home ? x.h ?? x.p : x.p;
 const TODAY = `(now() at time zone 'Asia/Bangkok')::date`;
 const SPICE = ['ไม่เผ็ด', 'เผ็ดน้อย', 'เผ็ดกลาง', 'เผ็ดแบบใต้'];
 
@@ -31,6 +33,7 @@ const init = () => ready ||= tx(async q => {
   await q('select pg_advisory_xact_lock(7201)');
   if (!(await q(`select to_regclass('settings') t`))[0].t) await create(q);
   if (!(await q(`select 1 from settings where k = 'extras'`)).length) await realMenu(q);
+  if (!(await q(`select 1 from settings where k = 'two_prices'`)).length) await twoPrices(q);
 }).catch(e => { ready = null; throw e; });
 async function create(q) {
   await q(`create table settings (k text primary key, v jsonb not null)`);
@@ -51,6 +54,15 @@ async function realMenu(q) {
   for (const [i, m] of MENU0.entries()) await q('insert into menu (n, name, price, cat, art, c, spicy, add, meat, ext) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,true)', [i + 1, m.name, low(m.meat), m.cat, m.art, m.c, m.spicy, JSON.stringify(m.add), JSON.stringify(m.meat)]);
   await q(`insert into settings (k, v) values ('extras', $1), ('gone', '[]')`, [JSON.stringify(EXTRAS0)]);
 }
+// ราคาในแผ่นเมนูคือราคากลับบ้าน กินที่ร้านถูกกว่า 5 บาท (ผัก ท็อปปิ้ง คลุกข้าว ราคาเดียว) ทำครั้งเดียว
+async function twoPrices(q) {
+  await q('alter table menu add column if not exists home int check (home >= 0)');
+  for (const m of await q('select id, meat from menu')) if (m.meat.length) {
+    const l = m.meat.map(x => ({ n: x.n, p: Math.max(0, x.p - 5), h: x.p }));
+    await q('update menu set meat = $2, price = $3 where id = $1', [m.id, JSON.stringify(l), low(l)]);
+  }
+  await q(`insert into settings (k, v) values ('two_prices', 'true')`);
+}
 
 /* ---------- รหัสเข้าใช้ ---------- */
 const hash = (p, salt = randomBytes(16).toString('hex')) => salt + ':' + scryptSync(p, salt, 32).toString('hex');
@@ -70,20 +82,23 @@ async function roleOf(req) {
 const pass = (p, min, label) => typeof p === 'string' && p.length >= min && p.length <= 100 ? p : bad(`${label}ต้องยาวอย่างน้อย ${min} ตัว`);
 
 /* ---------- อ่านข้อมูล ---------- */
-const MENU = `select id, n, name, "desc", price, cat, art, c, spicy, add, meat, ext, out, img from menu order by n, name`;
+const MENU = `select id, n, name, "desc", price, home, cat, art, c, spicy, add, meat, ext, out, img from menu order by n, name`;
 // extras = ผักและท็อปปิ้งที่ใช้ร่วมกันทุกเมนู, gone = ชื่อเนื้อสัตว์ ผัก ท็อปปิ้งที่หมด
 const shelf = async (run = q) => ({ extras: [], gone: [], ...Object.fromEntries((await run(`select k, v from settings where k in ('extras', 'gone')`)).map(x => [x.k, x.v])) });
 const ORDER = `select id, tbl as "table", q, name, items, total, status, reason, extract(epoch from at)*1000 as at from orders`;
 const fix = l => l.map(o => ({ ...o, at: Math.round(Number(o.at)), type: o.table ? 'table' : 'takeaway' }));
 const tableOf = async code => (await q('select id, called_at from tables where code = $1', [String(code)]))[0] || bad('QR นี้ใช้ไม่ได้แล้ว กรุณาเรียกพนักงาน', 404, 'table');
 
-async function custState(u) {
-  const code = u.searchParams.get('t'), ids = (u.searchParams.get('ids') || '').split(',').filter(x => UUID.test(x)).slice(0, 30), t = code ? await tableOf(code) : null;
+// เด็กเสิร์ฟสั่งแทนลูกค้า: desk คือเลขโต๊ะ 0 คือกลับบ้าน
+const deskTable = async n => int(n, 0, 200) ? (await q('select id, called_at from tables where id = $1', [n]))[0] || bad('ไม่มีโต๊ะนี้แล้ว', 404) : null;
+async function custState(u, desk) {
+  const code = u.searchParams.get('t'), ids = (u.searchParams.get('ids') || '').split(',').filter(x => UUID.test(x)).slice(0, 30), t = desk != null ? await deskTable(desk) : code ? await tableOf(code) : null;
+  const ring = desk != null && (await q(`select exists (select 1 from orders where status = 'new') or exists (select 1 from tables where called_at is not null) as x`))[0].x;
   const recent = `(id = any($1::uuid[]) and status = 'cancelled' and end_at > now() - interval '30 minutes')`;
   const [menu, more, orders] = await Promise.all([q(MENU), shelf(), t
     ? q(`${ORDER} where tbl = $2 and (status in ('new','cooking','done') or ${recent}) order by at`, [ids, t.id])
     : q(`${ORDER} where tbl is null and id = any($1::uuid[]) and (status in ('new','cooking','done') or ${recent}) order by at`, [ids])]);
-  return { menu, ...more, orders: fix(orders), table: t?.id || 0, calls: t?.called_at ? [{ table: t.id, at: +t.called_at }] : [] };
+  return { menu, ...more, ring, orders: fix(orders), table: t?.id || 0, calls: t?.called_at ? [{ table: t.id, at: +t.called_at }] : [] };
 }
 async function staffState() {
   const [orders, tables] = await Promise.all([q(`${ORDER} where status in ('new','cooking','done') order by at`), q('select id, called_at from tables order by id')]);
@@ -96,24 +111,24 @@ async function ownerState() {
 }
 async function sales() {
   const D = `(paid_at at time zone 'Asia/Bangkok')::date`;
-  const days = await q(`select d::date::text as day, coalesce(sum(o.total),0)::int as total, count(o.id)::int as n, coalesce(sum(o.total) filter (where o.tbl is not null),0)::int as dine, coalesce(sum(o.total) filter (where o.tbl is null),0)::int as home from generate_series(${TODAY} - 6, ${TODAY}, interval '1 day') d left join orders o on o.status = 'paid' and (o.paid_at at time zone 'Asia/Bangkok')::date = d::date group by d order by d`);
+  const days = await q(`select d::date::text as day, coalesce(sum(o.total),0)::int as total, count(o.id)::int as n, coalesce(sum(o.total - o.away),0)::int as dine, coalesce(sum(o.away),0)::int as home from generate_series(${TODAY} - 6, ${TODAY}, interval '1 day') d left join (select *, case when tbl is null then total else (select coalesce(sum((i->>'price')::int * (i->>'qty')::int), 0) from jsonb_array_elements(items) i where (i->>'home')::boolean and not coalesce((i->>'cut')::boolean, false)) end as away from orders) o on o.status = 'paid' and (o.paid_at at time zone 'Asia/Bangkok')::date = d::date group by d order by d`);
   const best = await q(`select i->>'name' as name, sum((i->>'qty')::int)::int as qty from orders, jsonb_array_elements(items) i where status = 'paid' and ${D} >= ${TODAY} - 6 and coalesce((i->>'cut')::boolean, false) = false group by 1 order by 2 desc, 1 limit 7`);
   return { days, best };
 }
 
 /* ---------- คำสั่งของลูกค้า ---------- */
-async function placeOrder(b, ip) {
+async function placeOrder(b, ip, desk) {
   const id = uuid(b.id);
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > 40) bad('ยังไม่มีรายการอาหาร');
-  const t = b.t ? await tableOf(b.t) : null, name = t ? '' : text(b.name, 40) || bad('ใส่ชื่อผู้รับก่อน');
-  return tx(async q => {
+  const t = desk ? await deskTable(b.desk) : b.t ? await tableOf(b.t) : null, name = t ? '' : text(b.name, 40) || (desk ? '' : bad('ใส่ชื่อผู้รับก่อน'));
+  const out = await tx(async q => {
     const [old] = await q('select q from orders where id = $1', [id]); if (old) return { q: old.q };
     const [{ n }] = await q(`select count(*)::int as n from orders where status = 'new' and ${t ? 'tbl = $1' : 'tbl is null and ip = $1'}`, [t ? t.id : ip]);
-    if (n >= 10) bad('มีออเดอร์รอร้านรับอยู่หลายใบแล้ว กรุณารอสักครู่', 429);
-    const menu = await q('select id, name, price, spicy, add, meat, ext, out from menu where id = any($1::uuid[])', [b.items.map(i => uuid(i?.id))]), { extras, gone } = await shelf(q);
+    if (n >= 10 && !desk) bad('มีออเดอร์รอร้านรับอยู่หลายใบแล้ว กรุณารอสักครู่', 429);
+    const menu = await q('select id, name, price, home, spicy, add, meat, ext, out from menu where id = any($1::uuid[])', [b.items.map(i => uuid(i?.id))]), { extras, gone } = await shelf(q);
     // ราคาทั้งหมดมาจากฐานข้อมูล ไม่ใช้ราคาที่ส่งมาจากมือถือ
     const items = b.items.map(i => {
-      const m = menu.find(x => x.id === i.id);
+      const m = menu.find(x => x.id === i.id), home = !t || !!i.home; // โต๊ะสั่งกลับบ้านเป็นรายจานได้
       if (!m || m.out) bad(m ? `${m.name} หมดแล้ว` : 'บางเมนูไม่มีขายแล้ว', 409, 'menu');
       const names = Array.isArray(i.add) ? i.add : [], meat = m.meat.find(x => x.n === i.meat);
       if (m.meat.length && !meat) bad(`เลือกเนื้อสัตว์ของ${m.name}ใหม่อีกครั้ง`, 409, 'menu');
@@ -121,17 +136,19 @@ async function placeOrder(b, ip) {
       const none = [meat, ...add].find(x => x && gone.includes(x.n)); if (none) bad(`${none.n}หมดแล้ว กรุณาเลือกใหม่`, 409, 'menu');
       if (add.length !== new Set(names).size) bad('ตัวเลือกของเมนูเปลี่ยนไป กรุณาเลือกใหม่', 409, 'menu');
       const spice = m.spicy ? (SPICE.includes(i.spice) ? i.spice : SPICE[2]) : '';
-      return { name: m.name + (meat ? ' ' + meat.n : ''), price: (meat ? meat.p : m.price) + add.reduce((s, a) => s + a.p, 0), qty: int(i.qty, 1, 20), opt: [spice, ...add.map(a => a.n)].filter(Boolean).join(', '), note: text(i.note, 100) };
+      return { name: m.name + (meat ? ' ' + meat.n : ''), ...(t && home ? { home } : {}), price: cost(meat || { p: m.price, h: m.home }, home) + add.reduce((s, a) => s + cost(a, home), 0), qty: int(i.qty, 1, 20), opt: [spice, ...add.map(a => a.n)].filter(Boolean).join(', '), note: text(i.note, 100) };
     });
     const total = items.reduce((s, i) => s + i.price * i.qty, 0);
     if (total !== b.total) bad('ราคาเพิ่งเปลี่ยน กรุณาตรวจยอดอีกครั้ง', 409, 'menu');
-    const made = await q('insert into orders (id, tbl, name, items, total, ip) values ($1,$2,$3,$4,$5,$6) on conflict (id) do nothing returning id', [id, t?.id ?? null, name, JSON.stringify(items), total, ip]);
+    const made = await q('insert into orders (id, tbl, name, items, total, ip, status) values ($1,$2,$3,$4,$5,$6,$7) on conflict (id) do nothing returning id', [id, t?.id ?? null, name, JSON.stringify(items), total, ip, desk ? 'cooking' : 'new']);
     if (!made.length) return { q: (await q('select q from orders where id = $1', [id]))[0]?.q };
     if (t) return { q: null };
     const [c] = await q(`insert into counters (day, n) values (${TODAY}, 1) on conflict (day) do update set n = counters.n + 1 returning n`);
     await q('update orders set q = $2 where id = $1', [id, c.n]);
     return { q: c.n };
   });
+  // เครื่องเด็กเสิร์ฟใช้ข้อมูลนี้พิมพ์ใบครัวทันที
+  return desk ? { ...out, order: fix(await q(`${ORDER} where id = $1`, [id]))[0] } : out;
 }
 
 /* ---------- คำสั่งของร้าน ---------- */
@@ -160,14 +177,14 @@ const staff = {
   came: b => q('update tables set called_at = null where id = $1', [int(b.table, 1, 200)])
 };
 const priced = (l, max) => {
-  const r = (Array.isArray(l) ? l : []).slice(0, max).map(a => ({ n: text(a?.n, 40) || bad('ตัวเลือกไม่มีชื่อ'), p: int(a?.p, 0, 100000) }));
+  const r = (Array.isArray(l) ? l : []).slice(0, max).map(a => ({ n: text(a?.n, 40) || bad('ตัวเลือกไม่มีชื่อ'), p: int(a?.p, 0, 100000), ...(a.h == null || a.h === a.p ? {} : { h: int(a.h, 0, 100000) }) }));
   return new Set(r.map(a => a.n)).size === r.length ? r : bad('ตัวเลือกมีชื่อซ้ำกัน');
 };
 const owner = {
   async item(b) {
     const add = priced(b.add, 20), meat = priced(b.meat, 30);
-    const v = [text(b.name, 60) || bad('ใส่ชื่อเมนูก่อน'), text(b.desc, 120), meat.length ? low(meat) : int(b.price, 0, 100000), text(b.cat, 40) || bad('ใส่หมวดก่อน'), text(b.art, 20), /^#[0-9a-f]{6}$/i.test(b.c) ? b.c : '#d9601c', !!b.spicy, JSON.stringify(add), b.img ? uuid(b.img) : null, uuid(b.id), JSON.stringify(meat), !!b.ext];
-    await q(`insert into menu (name, "desc", price, cat, art, c, spicy, add, img, id, meat, ext, n) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,(select coalesce(max(n),0)+1 from menu)) on conflict (id) do update set name=$1, "desc"=$2, price=$3, cat=$4, art=$5, c=$6, spicy=$7, add=$8, img=$9, meat=$11, ext=$12`, v);
+    const v = [text(b.name, 60) || bad('ใส่ชื่อเมนูก่อน'), text(b.desc, 120), meat.length ? low(meat) : int(b.price, 0, 100000), text(b.cat, 40) || bad('ใส่หมวดก่อน'), text(b.art, 20), /^#[0-9a-f]{6}$/i.test(b.c) ? b.c : '#d9601c', !!b.spicy, JSON.stringify(add), b.img ? uuid(b.img) : null, uuid(b.id), JSON.stringify(meat), !!b.ext, meat.length || b.home == null || b.home === b.price ? null : int(b.home, 0, 100000)];
+    await q(`insert into menu (name, "desc", price, cat, art, c, spicy, add, img, id, meat, ext, home, n) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,(select coalesce(max(n),0)+1 from menu)) on conflict (id) do update set name=$1, "desc"=$2, price=$3, cat=$4, art=$5, c=$6, spicy=$7, add=$8, img=$9, meat=$11, ext=$12, home=$13`, v);
     await q(`delete from images where id not in (select img from menu where img is not null) and id <> $1`, [b.img || '00000000-0000-0000-0000-000000000000']);
   },
   extras: b => tx(async q => {
@@ -224,7 +241,7 @@ async function handle(req) {
       return new Response(r.data, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' } });
     }
     let d;
-    if (a === 'cust') d = await custState(u);
+    if (a === 'cust') { const k = u.searchParams.get('desk'); if (k != null && !await roleOf(req)) bad('ต้องเข้ารหัสก่อน', 401, (await auth()) ? 'login' : 'setup'); d = await custState(u, k == null ? null : +k); }
     else if (['staff', 'owner', 'sales'].includes(a)) {
       const role = await roleOf(req);
       if (!role || a !== 'staff' && role !== 'owner') bad('ต้องเข้ารหัสก่อน', 401, (await auth()) ? 'login' : 'setup');
@@ -238,7 +255,7 @@ async function handle(req) {
   const from = req.headers.get('origin'), host = req.headers.get('x-forwarded-host') || req.headers.get('host');
   if (!from || new URL(from).host !== host || !(req.headers.get('content-type') || '').startsWith('application/json')) bad('คำขอไม่ถูกต้อง', 403);
   const b = await req.json().catch(() => null); if (!b || typeof b !== 'object' || Array.isArray(b)) bad('ข้อมูลไม่ถูกต้อง');
-  if (a === 'order') return json(await placeOrder(b, ip));
+  if (a === 'order') { const desk = b.desk != null; if (desk && !await roleOf(req)) bad('ต้องเข้ารหัสก่อน', 401, 'login'); return json(await placeOrder(b, ip, desk)); }
   if (a === 'call') { const t = await tableOf(b.t); await q('update tables set called_at = coalesce(called_at, now()) where id = $1', [t.id]); return json({}); }
   if (a === 'logout') return json({}, 200, { 'set-cookie': 'sid=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0' });
   let r;
