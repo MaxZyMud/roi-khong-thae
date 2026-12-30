@@ -1,6 +1,6 @@
 // เปิดในเครื่อง: DATABASE_URL=... node dev.js
 import http from 'node:http'; import { readFile } from 'node:fs/promises'; import app from './api/index.js';
-const T = { html: 'text/html; charset=utf-8', js: 'text/javascript', css: 'text/css' }, heads = JSON.parse(await readFile('vercel.json')).headers[0].headers;
+const T = { html: 'text/html; charset=utf-8', js: 'text/javascript', css: 'text/css', wav: 'audio/wav' }, heads = JSON.parse(await readFile('vercel.json')).headers[0].headers;
 http.createServer(async (q, r) => {
   const u = new URL(q.url, 'http://localhost');
   if (u.pathname === '/api') {
