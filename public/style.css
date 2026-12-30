@@ -124,3 +124,10 @@ body:has(.phone) #toast{bottom:auto;top:12px}
 .pin h1{font-size:34px}.wait h1{font-size:34px;color:var(--ink)}.wait p{margin-top:12px}
 .qr .scan{padding:0 8px 10px;font-weight:600}.qr .noprint{padding-bottom:10px}.qr button{margin:0 4px 6px}
 @media print{.noprint,.head,#toast{display:none!important}.pane{padding:0}.qrs{display:block;margin:0}.qr{width:90mm;margin:12mm auto;break-inside:avoid;break-after:page;-webkit-print-color-adjust:exact;print-color-adjust:exact}.qr h3{font-size:34px}.qr:last-child{break-after:auto}}
+/* ใบออเดอร์เข้าครัว */
+#slip{position:absolute;left:-9999px;top:0;padding:3mm 4mm 8mm;background:#fff;color:#000;font-size:13pt;line-height:1.35}
+#slip h1{font:700 30pt/1.25 "IBM Plex Sans Thai",Loma,sans-serif}#slip .kind{font-weight:700;font-size:15pt}#slip .mark{border:1mm solid #000;text-align:center;font-weight:700;font-size:20pt;margin-bottom:2mm}
+#slip ul{list-style:none;margin:2mm 0;padding:0;border-bottom:.5mm solid #000}#slip li{display:grid;grid-template-columns:11mm minmax(0,1fr);border-top:.5mm solid #000;padding:2mm 0;font-size:16pt;font-weight:600}#slip li b{font-size:20pt;line-height:1.1}#slip li span,#slip li strong{display:block;font-size:13pt}
+#slip.small{padding-inline:2.5mm;font-size:11pt}#slip.small h1{font-size:24pt}#slip.small li{grid-template-columns:8mm minmax(0,1fr);font-size:13pt}#slip.small li b{font-size:16pt}#slip.small li span,#slip.small li strong{font-size:11pt}
+@media print{body:not(.slip) #slip{display:none}body.slip{background:#fff}body.slip>:not(#slip){display:none!important}body.slip #slip{position:static}}
+.tick .act .ok{flex:1 1 100%}

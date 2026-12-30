@@ -61,8 +61,10 @@ async function attempt(fn, el) {
   finally { if (el?.isConnected) el.disabled = false; }
 }
 async function move(ids, from, to, msg, el, reason) {
-  const good = await attempt(() => api('move', { ids, from, to, reason }), el);
-  if (good) toast(msg, () => attempt(() => api('move', { ids, from: to, to: from })));
+  const l = ids.map(order).filter(Boolean), good = await attempt(() => api('move', { ids, from, to, reason }), el);
+  if (!good) return false;
+  toast(msg, async () => { if (await attempt(() => api('move', { ids, from: to, to: from }))) kitchen(l, to, from); });
+  kitchen(l, from, to);
   return good;
 }
 
@@ -209,11 +211,11 @@ const mins = t => Math.max(0, Math.floor((Date.now() - num(t)) / 6e4));
 const age = o => { const m = mins(o.at); return `<span data-t="${num(o.at)}" class="${m >= 15 ? 'late' : 'mut'}">${m < 1 ? 'เมื่อครู่' : m + ' นาที'}</span>`; };
 const ticket = o => `<article class="tick ${S.seen.has(o.id) ? '' : 'fresh'}"><header><b>${who(o)}</b>${age(o)}</header><span class="tag ${o.type === 'table' ? '' : 'home'}">${o.type === 'table' ? 'กินที่ร้าน' : 'กลับบ้าน'}</span> ${esc(o.name)}
 <ul>${lines(o).map((i, n) => `<li class="${i.cut ? 'cut' : ''}"><span>${num(i.qty)}×</span><span>${esc(i.name)}<small>${esc([i.opt, i.note].filter(Boolean).join(' · '))}</small></span>${o.status === 'new' && lines(o).length > 1 ? `<button class="quiet" data-a="cut" data-id="${esc(o.id)}" data-n="${n}" data-v="${i.cut ? '' : 1}" aria-label="${i.cut ? 'ใส่คืน' : 'เอาออก'} ${esc(i.name)}">${i.cut ? 'ใส่คืน' : 'เอาออก'}</button>` : ''}</li>`).join('')}</ul>
-<div class="act">${o.status === 'new' ? `<button class="ok" data-a="accept" data-id="${esc(o.id)}">รับออเดอร์</button><button data-a="cancel" data-id="${esc(o.id)}">ไม่รับ</button>` : o.status === 'cooking' ? `<button class="ok" data-a="done" data-id="${esc(o.id)}">${o.type === 'table' ? 'เสิร์ฟแล้ว' : 'ทำเสร็จแล้ว'}</button><button data-a="cancel" data-id="${esc(o.id)}">ยกเลิก</button>` : `<button class="go" data-a="bill" data-id="${esc(o.id)}">รับเงิน ${baht(o.total)}</button>`}</div></article>`;
+<div class="act">${o.status === 'new' ? `<button class="ok" data-a="accept" data-id="${esc(o.id)}">รับออเดอร์</button><button data-a="cancel" data-id="${esc(o.id)}">ไม่รับ</button>` : o.status === 'cooking' ? `<button class="ok" data-a="done" data-id="${esc(o.id)}">${o.type === 'table' ? 'เสิร์ฟแล้ว' : 'ทำเสร็จแล้ว'}</button><button data-a="reprint" data-id="${esc(o.id)}">พิมพ์ซ้ำ</button><button data-a="cancel" data-id="${esc(o.id)}">ยกเลิก</button>` : `<button class="go" data-a="bill" data-id="${esc(o.id)}">รับเงิน ${baht(o.total)}</button>`}</div></article>`;
 function staff() {
   const o = (S.orders || []).slice().sort((a, b) => a.at - b.at);
   const L = [['new', 'ออเดอร์ใหม่', o.filter(x => x.status === 'new'), 'ยังไม่มีออเดอร์ใหม่'], ['', 'กำลังทำ', o.filter(x => x.status === 'cooking'), 'ไม่มีรายการค้างในครัว'], ['', 'รอลูกค้ามารับ', o.filter(x => x.status === 'done' && x.type === 'takeaway'), 'ไม่มีของรอรับ']];
-  return `<header class="head"><div class="wrap"><b>หร่อยของแท่</b><span>เด็กเสิร์ฟ</span><button class="sp" data-a="sound" aria-pressed="${S.sound}">${S.sound ? 'เสียงเตือนเปิดอยู่' : 'เปิดเสียงเตือน'}</button><button data-a="out">ออก</button></div></header>
+  return `<header class="head"><div class="wrap"><b>หร่อยของแท่</b><span>เด็กเสิร์ฟ</span><button class="sp" data-a="slipBox">${slipSet().on ? `พิมพ์เข้าครัว ${slipSet().mm} มม.` : 'ไม่พิมพ์เข้าครัว'}</button><button data-a="sound" aria-pressed="${S.sound}">${S.sound ? 'เสียงเตือนเปิดอยู่' : 'เปิดเสียงเตือน'}</button><button data-a="out">ออก</button></div></header>
 ${S.calls.map(c => `<div class="ring"><b>โต๊ะ ${num(c.table)} เรียกพนักงาน</b><span>${time(c.at)}</span><button data-a="came" data-t="${c.table}">ไปหาแล้ว</button></div>`).join('')}
 <div class="floor"><div class="lanes">${L.map(([c, t, l, e]) => `<section class="lane ${c}"><h2>${t}<span class="num">${l.length}</span></h2>${l.map(ticket).join('') || `<p class="none">${e}</p>`}</section>`).join('')}</div>
 <aside class="tabs"><h2>โต๊ะ</h2><div>${S.tables.map(({ id }) => { const l = ofTable(id), w = l.filter(x => x.status !== 'done').length; return `<button class="tb ${l.length ? 'busy' : ''}" data-a="bill" data-t="${id}" ${l.length ? '' : 'disabled'}><i>${id}</i><span>${l.length ? 'ดูบิล' : 'ว่าง'}<small>${l.length ? (w ? `ค้างเสิร์ฟ ${w}` : 'เสิร์ฟครบแล้ว') : ''}</small></span><span class="num">${l.length ? baht(l.reduce((a, x) => a + num(x.total), 0)) : ''}</span></button>`; }).join('')}</div></aside></div>`;
@@ -235,6 +237,62 @@ function soundOn() { try { ac ||= new (window.AudioContext || webkitAudioContext
 const waiting = () => R.v === 'staff' && S.sound && ((S.orders || []).some(o => o.status === 'new') || S.calls.length);
 setInterval(() => { if (waiting()) beep(); }, 7000); // เตือนซ้ำจนกว่าจะกดรับ
 setInterval(() => document.querySelectorAll('[data-t].mut,[data-t].late').forEach(e => { const m = mins(e.dataset.t); e.textContent = m < 1 ? 'เมื่อครู่' : m + ' นาที'; e.className = m >= 15 ? 'late' : 'mut'; }), 20000);
+
+/* ---------- ใบออเดอร์เข้าครัว ---------- */
+const ANDROID = /Android/.test(navigator.userAgent); // บนคอมต้องเปิดเองในปุ่มใบครัว
+const slipSet = () => ({ on: ANDROID, mm: 80, via: ANDROID ? 'rawbt' : 'browser', ...store.get('slip', {}) });
+// รับเข้าครัวพิมพ์ใบออเดอร์ ถอนออกจากครัวพิมพ์ใบยกเลิก ครัวจะได้ไม่ทำเกิน
+function kitchen(l, from, to) {
+  if (!slipSet().on) return;
+  if (to === 'cooking' && from !== 'done') slip(l, '');
+  else if (from === 'cooking' && to !== 'done') slip(l, 'ยกเลิก');
+}
+async function slip(l, mark) {
+  if (!l.length) return;
+  if (slipSet().via === 'rawbt') return rawbt(l, mark);
+  const { mm } = slipSet(), box = $('#slip');
+  box.style.width = mm + 'mm'; box.className = mm < 80 ? 'small' : '';
+  box.innerHTML = l.map(o => `${mark ? `<p class="mark">${esc(mark)}</p>` : ''}<h1>${who(o)}</h1><p class="kind">${o.type === 'table' ? 'กินที่ร้าน' : 'กลับบ้าน ' + esc(o.name)}</p><p>สั่ง ${time(o.at)}</p><ul>${lines(o).filter(i => !i.cut).map(i => `<li><b>${num(i.qty)}</b><div>${esc(i.name)}${i.opt ? `<span>${esc(i.opt)}</span>` : ''}${i.note ? `<strong>* ${esc(i.note)}</strong>` : ''}</div></li>`).join('')}</ul><p>รวม ${lines(o).filter(i => !i.cut).reduce((a, i) => a + num(i.qty), 0)} รายการ</p>`).join('');
+  await document.fonts.ready;
+  $('#page').textContent = `@page{size:${mm}mm ${Math.ceil(box.offsetHeight / 96 * 25.4) + 4}mm;margin:0}`;
+  document.body.classList.add('slip'); window.print();
+}
+// เครื่อง POS Android: วาดใบเป็นภาพขาวดำ แปลงเป็นคำสั่ง ESC/POS แล้วส่งให้แอป RawBT พิมพ์ (ส่งเป็นภาพ ภาษาไทยจึงไม่เพี้ยน)
+function paint(l, mark, W) {
+  const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true }), k = W / 576, pad = 12, words = new Intl.Segmenter('th', { granularity: 'word' });
+  let y = 8, draw = false;
+  const font = (n, b) => x.font = `${b ? 700 : 500} ${Math.round(n * (k < 1 ? .8 : 1))}px "IBM Plex Sans Thai",Loma,sans-serif`;
+  const put = (t, n, b, left = pad, center) => {
+    font(n, b); const h = Math.round(n * (k < 1 ? .8 : 1) * 1.45), rows = [''];
+    for (const { segment: w } of words.segment(t)) { if (x.measureText(rows.at(-1) + w).width > W - left - pad && rows.at(-1)) rows.push(w.trimStart()); else rows[rows.length - 1] += w; }
+    for (const r of rows) { if (draw) x.fillText(r, center ? (W - x.measureText(r).width) / 2 : left, y + h * .74); y += h; }
+  };
+  const rule = () => { y += 8; if (draw) x.fillRect(pad, y, W - pad * 2, 4); y += 12; };
+  const all = () => l.forEach(o => {
+    const li = lines(o).filter(i => !i.cut), left = Math.round(84 * (k < 1 ? .8 : 1));
+    if (mark) { const t = y; y += 6; put(mark, 46, 1, pad, true); y += 6; if (draw) { x.lineWidth = 5; x.strokeRect(pad, t, W - pad * 2, y - t); } y += 12; }
+    put(who(o), 76, 1); put(o.type === 'table' ? 'กินที่ร้าน' : 'กลับบ้าน ' + (o.name || ''), 36, 1); put('สั่ง ' + time(o.at), 30); rule();
+    for (const i of li) { const t = y; put(String(num(i.qty)), 48, 1); const e = y; y = t; put(i.name, 40, 1, left); if (i.opt) put(i.opt, 32, 0, left); if (i.note) put('* ' + i.note, 32, 1, left); y = Math.max(y, e); rule(); }
+    put(`รวม ${li.reduce((a, i) => a + num(i.qty), 0)} รายการ`, 30);
+  });
+  c.width = W; all(); c.height = y + 8; x.fillStyle = '#fff'; x.fillRect(0, 0, W, c.height); x.fillStyle = x.strokeStyle = '#000'; y = 8; draw = true; all();
+  return x.getImageData(0, 0, W, c.height);
+}
+function escpos({ data, width: W, height: H }) {
+  const out = [27, 64], row = W / 8;
+  for (let t = 0; t < H; t += 200) {
+    const h = Math.min(200, H - t); out.push(29, 118, 48, 0, row, 0, h, 0);
+    for (let y = t; y < t + h; y++) for (let b = 0; b < row; b++) { let v = 0; for (let i = 0; i < 8; i++) if (data[(y * W + b * 8 + i) * 4] < 150) v |= 128 >> i; out.push(v); }
+  }
+  return [...out, 27, 100, 4, 29, 86, 66, 0]; // ดันกระดาษแล้วตัด
+}
+async function rawbt(l, mark) {
+  await document.fonts.ready;
+  const b = escpos(paint(l, mark, slipSet().mm < 80 ? 384 : 576)); let t = ''; for (let i = 0; i < b.length; i += 8192) t += String.fromCharCode(...b.slice(i, i + 8192));
+  const a = document.createElement('a'); a.href = `intent:base64,${btoa(t)}#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;`; document.body.append(a); a.click(); a.remove();
+}
+const slipBox = () => { const c = slipSet(); open(`<form data-f="slip"><h2 id="dlgt">ใบออเดอร์เข้าครัว</h2><label class="sw"><input id="son" type="checkbox" ${c.on ? 'checked' : ''}>พิมพ์เองเมื่อกดรับออเดอร์</label><fieldset><legend>ความกว้างกระดาษ</legend><div class="chips">${[80, 58].map(m => `<label class="chip"><input type="radio" name="mm" value="${m}" ${c.mm === m ? 'checked' : ''}><span>${m} มม.</span></label>`).join('')}</div></fieldset><fieldset><legend>พิมพ์ผ่าน</legend><div class="chips">${[['browser', 'เครื่องพิมพ์ที่ต่อกับคอม'], ['rawbt', 'เครื่อง POS Android (แอป RawBT)']].map(([k, n]) => `<label class="chip"><input type="radio" name="via" value="${k}" ${c.via === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></fieldset><p class="mut">ตั้งค่านี้ใช้เฉพาะเครื่องนี้ เครื่องที่กดรับออเดอร์จะเป็นเครื่องที่พิมพ์</p><div class="act"><button class="ok">บันทึก</button><button type="button" data-a="slipTest">พิมพ์ทดสอบ</button></div><button type="button" class="quiet" data-a="close">กลับ</button></form>`); };
+const saveSlip = () => store.set('slip', { on: $('#son').checked, mm: +dlg.querySelector('[name=mm]:checked').value, via: dlg.querySelector('[name=via]:checked').value });
 
 /* ---------- หน้าเจ้าของร้าน ---------- */
 function owner() {
@@ -307,10 +365,13 @@ const A = {
   sound: () => { if (S.sound) S.sound = false; else { soundOn(); beep(); } render(); },
   out: async (d, e) => { if (await attempt(() => api('logout'), e)) location.hash = ''; },
   wake: () => { S.paused = false; touched = Date.now(); render(); poll(); },
-  print: () => window.print(), addTable: (d, e) => attempt(() => api('addTable'), e), delTable: (d, e) => attempt(() => api('delTable'), e),
+  print: () => { document.body.classList.remove('slip'); $('#page').textContent = ''; window.print(); },
+  slipBox, reprint: d => slip([order(d.id)].filter(Boolean), 'พิมพ์ซ้ำ'),
+  slipTest: () => { saveSlip(); slip([{ type: 'table', table: 1, at: Date.now(), items: [{ name: 'ข้าวกะเพราไก่ไข่ดาว', qty: 2, opt: 'เผ็ดน้อย, พิเศษ', note: 'ไม่ใส่ถั่วฝักยาว' }, { name: 'ชาเย็น', qty: 1 }] }], 'ทดสอบ'); },
+  addTable: (d, e) => attempt(() => api('addTable'), e), delTable: (d, e) => attempt(() => api('delTable'), e),
   recode: d => { recodeId = +d.t; confirmBox(`เปลี่ยน QR โต๊ะ ${d.t}?`, 'แผ่น QR เดิมจะใช้ไม่ได้ทันที ต้องพิมพ์แผ่นใหม่ไปวางที่โต๊ะ', 'recode2', 'เปลี่ยน QR'); },
   recode2: async (d, e) => { if (await attempt(() => api('recode', { table: recodeId }), e)) dlg.close(); },
-  accept: (d, e) => move([d.id], 'new', 'cooking', 'รับออเดอร์แล้ว อย่าลืมบอกครัว', e),
+  accept: (d, e) => move([d.id], 'new', 'cooking', slipSet().on ? 'รับออเดอร์แล้ว กำลังพิมพ์ใบครัว' : 'รับออเดอร์แล้ว อย่าลืมบอกครัว', e),
   done: (d, e) => move([d.id], 'cooking', 'done', order(d.id)?.type === 'table' ? 'เสิร์ฟแล้ว' : 'พร้อมให้ลูกค้ามารับ', e),
   cancel: d => { cancelId = d.id; open(`<form data-f="none"><h2 id="dlgt">ยกเลิก ${who(order(d.id))} เพราะอะไร</h2><p class="mut">ลูกค้าจะเห็นเหตุผลนี้</p><div class="chips">${['ของหมด', 'ลูกค้าขอยกเลิก', 'ร้านใกล้ปิดแล้ว', 'ไม่พบลูกค้าที่โต๊ะ'].map(r => `<button type="button" data-a="cancel2" data-r="${r}">${r}</button>`).join('')}</div><button type="button" class="quiet" data-a="close">กลับ</button></form>`); },
   cancel2: async (d, e) => { if (await move([cancelId], order(cancelId)?.status, 'cancelled', 'ยกเลิกออเดอร์แล้ว', e, d.r)) dlg.close(); },
@@ -343,6 +404,7 @@ document.addEventListener('submit', e => {
       if (await attempt(() => api('pay', { ids: l, total: t }), f.querySelector('.ok'))) { dlg.close(); toast(`รับเงิน ${baht(t)} แล้ว`, () => attempt(() => api('move', { ids: l, from: 'paid', to: 'done' }))); }
       else if (dlg.open) showBill();
     },
+    slip: () => { saveSlip(); dlg.close(); render(); },
     item: () => saveItem(f)
   })[f.dataset.f]?.();
 });
