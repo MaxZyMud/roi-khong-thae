@@ -215,7 +215,7 @@ function staff() {
   const o = (S.orders || []).slice().sort((a, b) => a.at - b.at);
   const L = [['new', 'ออเดอร์ใหม่', o.filter(x => x.status === 'new'), 'ยังไม่มีออเดอร์ใหม่'], ['', 'กำลังทำ', o.filter(x => x.status === 'cooking'), 'ไม่มีรายการค้างในครัว'], ['', 'รอลูกค้ามารับ', o.filter(x => x.status === 'done' && x.type === 'takeaway'), 'ไม่มีของรอรับ']];
   return `<header class="head"><div class="wrap"><b>หร่อยของแท่</b><span>เด็กเสิร์ฟ</span><button class="sp" data-a="slipBox">${`ตั้งค่าใบครัว: ${slipSet().on ? 'เปิด' : 'ปิด'}`}</button><button data-a="sound" aria-pressed="${S.sound && audible()}">${S.sound && audible() ? 'เสียงเตือนเปิดอยู่' : 'เปิดเสียงเตือน'}</button><button data-a="out">ออก</button></div></header>
-${S.sound && !audible() ? `<button class="mute" data-a="sound">${why === 'file' ? 'เล่นเสียงเตือนไม่ได้ แตะเพื่อลองใหม่' : 'ยังไม่มีเสียงเตือน แตะที่นี่เพื่อเปิดเสียง'}</button>` : ''}${S.calls.map(c => `<div class="ring"><b>โต๊ะ ${num(c.table)} เรียกพนักงาน</b><span>${time(c.at)}</span><button data-a="came" data-t="${c.table}">ไปหาแล้ว</button></div>`).join('')}
+${S.sound && !audible() ? `<button class="mute" data-a="sound">${why === 'file' ? `เล่นเสียงเตือนไม่ได้ แตะเพื่อลองใหม่ <small>${esc(detail)} · Chrome ${(UA.match(/Chrome\/(\d+)/) || [])[1] || '?'}</small>` : 'ยังไม่มีเสียงเตือน แตะที่นี่เพื่อเปิดเสียง'}</button>` : ''}${S.calls.map(c => `<div class="ring"><b>โต๊ะ ${num(c.table)} เรียกพนักงาน</b><span>${time(c.at)}</span><button data-a="came" data-t="${c.table}">ไปหาแล้ว</button></div>`).join('')}
 <div class="floor"><div class="lanes">${L.map(([c, t, l, e]) => `<section class="lane ${c}"><h2>${t}<span class="num">${l.length}</span></h2>${l.map(ticket).join('') || `<p class="none">${e}</p>`}</section>`).join('')}</div>
 <aside class="tabs"><h2>โต๊ะ</h2><div>${S.tables.map(({ id }) => { const l = ofTable(id), w = l.filter(x => x.status !== 'done').length; return `<button class="tb ${l.length ? 'busy' : ''}" data-a="bill" data-t="${id}" ${l.length ? '' : 'disabled'}><i>${id}</i><span>${l.length ? 'ดูบิล' : 'ว่าง'}<small>${l.length ? (w ? `ค้างเสิร์ฟ ${w}` : 'เสิร์ฟครบแล้ว') : ''}</small></span><span class="num">${l.length ? baht(l.reduce((a, x) => a + num(x.total), 0)) : ''}</span></button>`; }).join('')}</div></aside></div>`;
 }
@@ -229,11 +229,14 @@ function showBill() {
 }
 // เล่นเป็นไฟล์เสียงเหมือนคลิป เบราว์เซอร์ห้ามมีเสียงจนกว่าจะแตะหน้านี้ครั้งแรกหลังเปิดหรือรีเฟรช
 const ding = new Audio('/ding.wav'); ding.preload = 'auto';
-let tapped = false, why = '';
+let tapped = false, why = '', detail = '', beat = 0;
 const audible = () => tapped && !why;
 function beep() {
+  const n = ++beat; let moved = false; ding.ontimeupdate = () => { if (ding.currentTime > 0) moved = true; };
   ding.currentTime = 0;
-  const p = ding.play(); p?.then(() => { if (why || !tapped) { why = ''; tapped = true; later(); } }, e => { if (e.name === 'AbortError') return; const w = e.name === 'NotAllowedError' ? 'tap' : 'file'; if (w !== why) { why = w; later(); } });
+  // บางเครื่องไม่ตอบว่าเล่นไม่ได้ จึงดูว่าเสียงเดินจริงไหม
+  setTimeout(() => { if (n !== beat || moved || why || !S.sound || R.v !== 'staff') return; why = 'file'; detail = `ไม่เดิน ${ding.readyState}/${ding.networkState}/${ding.error?.code || 0}`; later(); }, 4000);
+  const p = ding.play(); p?.then(() => { if (why || !tapped) { why = ''; tapped = true; later(); } }, e => { if (e.name === 'AbortError') return; const w = e.name === 'NotAllowedError' && !tapped ? 'tap' : 'file'; detail = e.name; if (w !== why) { why = w; later(); } });
 }
 for (const e of ['click', 'keydown']) addEventListener(e, ev => {
   if (R.v !== 'staff' || !S.sound || audible()) return;
