@@ -88,3 +88,13 @@ test('เด็กเสิร์ฟเพิ่มออเดอร์แท�
   const h = await post('order', { ...b, desk: 0, id: randomUUID(), total: 50 }); assert.equal(h.order.type, 'takeaway'); assert(h.q > 0); assert.equal(h.order.name, '');
   assert.equal((await get('a=cust&desk=2')).table, 2); assert.equal((await get('a=cust&desk=2')).ring, false); assert.equal((await get('a=staff')).orders.length, 2);
 });
+test('เด็กเสิร์ฟแก้ออเดอร์', async () => {
+  const of = async id => (await get('a=staff')).orders.find(o => o.id === id), L = (meat, x) => line('สุกี้แห้ง', 1, { meat, ...x }), id = randomUUID();
+  await post('order', { desk: 4, id, items: [L('หมู'), L('ไก่'), L('กุ้ง')], total: 45 + 45 + 55 });
+  let o = await of(id); const was = JSON.stringify(o.items), b = { id, was, items: [{ keep: 0, qty: 2, note: 'ไม่ผัก' }, { keep: 1, cut: true }, L('ทะเล', { home: true })], total: 90 + 60 };
+  assert.equal((await post('edit', b, { c: '' })).s, 401); assert.equal((await post('edit', { ...b, total: 1 })).s, 409); assert.equal((await post('edit', { ...b, items: [{ keep: 0, qty: 1 }, { keep: 0, qty: 1 }] })).s, 400); assert.equal((await post('edit', { ...b, items: [{ keep: 1, cut: true }], total: 0 })).s, 400);
+  const r = await post('edit', b); assert.equal(r.s, 200, r.error); assert.equal(r.order.total, 150);
+  assert.deepEqual(r.order.items.map(i => [i.name, i.qty, !!i.cut, !!i.home, i.note]), [['สุกี้แห้ง หมู', 2, false, false, 'ไม่ผัก'], ['สุกี้แห้ง ไก่', 1, true, false, ''], ['สุกี้แห้ง ทะเล', 1, false, true, '']]);
+  assert.equal((await post('edit', b)).code, 'moved'); o = await of(id); assert.equal((await post('edit', { id, was: JSON.stringify(o.items), items: [{ keep: 0, qty: 1, note: '' }], total: 45 })).s, 200); o = await of(id); assert.equal(o.items.length, 2); assert.equal(o.items[1].cut, true);
+  await post('move', { ids: [id], from: 'cooking', to: 'done' }); assert.equal((await post('edit', { id, was: JSON.stringify(o.items), items: [{ keep: 0, qty: 2 }], total: 90 })).s, 409);
+});

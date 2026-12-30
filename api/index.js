@@ -117,6 +117,22 @@ async function sales() {
 }
 
 /* ---------- คำสั่งของลูกค้า ---------- */
+// คิดราคาจากฐานข้อมูล k คือสิ่งที่เลือกไว้ ใช้ตอนเด็กเสิร์ฟกลับมาแก้
+async function priceItems(q, list, seat) {
+  const menu = await q('select id, name, price, home, spicy, add, meat, ext, out from menu where id = any($1::uuid[])', [list.map(i => uuid(i?.id))]), { extras, gone } = await shelf(q);
+  // ราคาทั้งหมดมาจากฐานข้อมูล ไม่ใช้ราคาที่ส่งมาจากมือถือ
+  return list.map(i => {
+    const m = menu.find(x => x.id === i.id), home = !seat || !!i.home; // โต๊ะสั่งกลับบ้านเป็นรายจานได้
+    if (!m || m.out) bad(m ? `${m.name} หมดแล้ว` : 'บางเมนูไม่มีขายแล้ว', 409, 'menu');
+    const names = Array.isArray(i.add) ? i.add : [], meat = m.meat.find(x => x.n === i.meat);
+    if (m.meat.length && !meat) bad(`เลือกเนื้อสัตว์ของ${m.name}ใหม่อีกครั้ง`, 409, 'menu');
+    const add = [...m.add, ...(m.ext ? extras.filter(e => !m.add.some(a => a.n === e.n)) : [])].filter(a => names.includes(a.n));
+    const none = [meat, ...add].find(x => x && gone.includes(x.n)); if (none) bad(`${none.n}หมดแล้ว กรุณาเลือกใหม่`, 409, 'menu');
+    if (add.length !== new Set(names).size) bad('ตัวเลือกของเมนูเปลี่ยนไป กรุณาเลือกใหม่', 409, 'menu');
+    const spice = m.spicy ? (SPICE.includes(i.spice) ? i.spice : SPICE[2]) : '';
+    return { name: m.name + (meat ? ' ' + meat.n : ''), ...(seat && home ? { home } : {}), price: cost(meat || { p: m.price, h: m.home }, home) + add.reduce((s, a) => s + cost(a, home), 0), qty: int(i.qty, 1, 20), opt: [spice, ...add.map(a => a.n)].filter(Boolean).join(', '), note: text(i.note, 100), k: { id: m.id, meat: meat?.n || '', add: add.map(a => a.n), spice } };
+  });
+}
 async function placeOrder(b, ip, desk) {
   const id = uuid(b.id);
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > 40) bad('ยังไม่มีรายการอาหาร');
@@ -125,19 +141,7 @@ async function placeOrder(b, ip, desk) {
     const [old] = await q('select q from orders where id = $1', [id]); if (old) return { q: old.q };
     const [{ n }] = await q(`select count(*)::int as n from orders where status = 'new' and ${t ? 'tbl = $1' : 'tbl is null and ip = $1'}`, [t ? t.id : ip]);
     if (n >= 10 && !desk) bad('มีออเดอร์รอร้านรับอยู่หลายใบแล้ว กรุณารอสักครู่', 429);
-    const menu = await q('select id, name, price, home, spicy, add, meat, ext, out from menu where id = any($1::uuid[])', [b.items.map(i => uuid(i?.id))]), { extras, gone } = await shelf(q);
-    // ราคาทั้งหมดมาจากฐานข้อมูล ไม่ใช้ราคาที่ส่งมาจากมือถือ
-    const items = b.items.map(i => {
-      const m = menu.find(x => x.id === i.id), home = !t || !!i.home; // โต๊ะสั่งกลับบ้านเป็นรายจานได้
-      if (!m || m.out) bad(m ? `${m.name} หมดแล้ว` : 'บางเมนูไม่มีขายแล้ว', 409, 'menu');
-      const names = Array.isArray(i.add) ? i.add : [], meat = m.meat.find(x => x.n === i.meat);
-      if (m.meat.length && !meat) bad(`เลือกเนื้อสัตว์ของ${m.name}ใหม่อีกครั้ง`, 409, 'menu');
-      const add = [...m.add, ...(m.ext ? extras.filter(e => !m.add.some(a => a.n === e.n)) : [])].filter(a => names.includes(a.n));
-      const none = [meat, ...add].find(x => x && gone.includes(x.n)); if (none) bad(`${none.n}หมดแล้ว กรุณาเลือกใหม่`, 409, 'menu');
-      if (add.length !== new Set(names).size) bad('ตัวเลือกของเมนูเปลี่ยนไป กรุณาเลือกใหม่', 409, 'menu');
-      const spice = m.spicy ? (SPICE.includes(i.spice) ? i.spice : SPICE[2]) : '';
-      return { name: m.name + (meat ? ' ' + meat.n : ''), ...(t && home ? { home } : {}), price: cost(meat || { p: m.price, h: m.home }, home) + add.reduce((s, a) => s + cost(a, home), 0), qty: int(i.qty, 1, 20), opt: [spice, ...add.map(a => a.n)].filter(Boolean).join(', '), note: text(i.note, 100) };
-    });
+    const items = await priceItems(q, b.items, !!t);
     const total = items.reduce((s, i) => s + i.price * i.qty, 0);
     if (total !== b.total) bad('ราคาเพิ่งเปลี่ยน กรุณาตรวจยอดอีกครั้ง', 409, 'menu');
     const made = await q('insert into orders (id, tbl, name, items, total, ip, status) values ($1,$2,$3,$4,$5,$6,$7) on conflict (id) do nothing returning id', [id, t?.id ?? null, name, JSON.stringify(items), total, ip, desk ? 'cooking' : 'new']);
@@ -166,6 +170,23 @@ const staff = {
     o.items[int(b.n, 0, o.items.length - 1)].cut = !!b.cut;
     const left = o.items.filter(i => !i.cut); if (!left.length) bad('เหลือรายการสุดท้าย ให้กดไม่รับออเดอร์แทน');
     await q('update orders set items = $2, total = $3 where id = $1', [b.id, JSON.stringify(o.items), left.reduce((s, i) => s + i.price * i.qty, 0)]);
+  }),
+  // แก้ออเดอร์: จานเดิมส่งเลขลำดับ (keep) คงราคาเดิมไว้ จานใหม่คิดราคาปัจจุบัน จานเดิมที่ไม่ส่งมาคือถูกแทนที่
+  edit: b => tx(async q => {
+    const [o] = await q(`select tbl, items from orders where id = $1 and status in ('new','cooking') for update`, [uuid(b.id)]);
+    if (!o || JSON.stringify(o.items) !== b.was) bad(MOVED, 409, 'moved');
+    if (!Array.isArray(b.items) || b.items.length > 60) bad('ข้อมูลไม่ถูกต้อง');
+    const kept = new Set(), fresh = await priceItems(q, b.items.filter(i => i?.keep == null), o.tbl != null);
+    const items = b.items.map(i => {
+      if (i?.keep == null) return fresh.shift();
+      const n = int(i.keep, 0, o.items.length - 1); if (kept.has(n)) bad('ข้อมูลไม่ถูกต้อง'); kept.add(n);
+      return i.cut ? { ...o.items[n], cut: true } : { ...o.items[n], cut: false, qty: int(i.qty, 1, 20), note: text(i.note, 100) };
+    });
+    items.push(...o.items.filter((x, n) => x.cut && !kept.has(n)));
+    const left = items.filter(i => !i.cut); if (!left.length) bad('ถ้าจะเอาออกทั้งหมด ให้กดยกเลิกออเดอร์แทน');
+    const total = left.reduce((s, i) => s + i.price * i.qty, 0); if (total !== b.total) bad('ราคาเพิ่งเปลี่ยน กรุณาตรวจยอดอีกครั้ง', 409, 'menu');
+    await q('update orders set items = $2, total = $3 where id = $1', [b.id, JSON.stringify(items), total]);
+    return { order: fix(await q(`${ORDER} where id = $1`, [b.id]))[0] };
   }),
   pay: b => tx(async q => {
     const l = ids(b.ids), one = await q('select tbl from orders where id = $1', [l[0]]); if (!one.length) bad(MOVED, 409);

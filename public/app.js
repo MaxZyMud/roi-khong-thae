@@ -16,6 +16,8 @@ function route() {
   if (m) return { v: 'cust', code: m[1], seat: true, table: 0, key: h };
   const d = h.match(/^order-(\d{1,3})$/); // เด็กเสิร์ฟสั่งแทนลูกค้า 0 คือกลับบ้าน
   if (d) return { v: 'cust', desk: true, seat: +d[1] > 0, table: +d[1], key: h };
+  const e = h.match(/^edit-(\d{1,3})-([0-9a-f-]{36})$/); // เด็กเสิร์ฟแก้ออเดอร์เดิม
+  if (e) return { v: 'cust', desk: true, edit: e[2], seat: +e[1] > 0, table: +e[1], key: h };
   if (h === 'takeaway') return { v: 'cust', table: 0, key: h };
   if (h === 'staff' || h === 'owner') return { v: h };
   return { v: 'home' };
@@ -25,7 +27,8 @@ function go() {
   R = route(); S.cat = S.find = S.mode = S.name = ''; S.page = 'menu'; if (dlg.open) dlg.close();
   S.orders = S.menu = S.sales = null; S.calls = []; S.err = S.stale = S.h = S.gate = ''; S.paused = false;
   if (R.desk) S.mode = 'dine';
-  if (R.v === 'cust') S.cart = store.get('cart.' + R.key, []);
+  if (R.v === 'cust') S.cart = R.edit ? [] : store.get('cart.' + R.key, []);
+  if (R.edit) S.page = 'cart';
   render(); scrollTo(0, 0); poll();
 }
 addEventListener('hashchange', go);
@@ -49,12 +52,18 @@ const from = (m, home) => meats(m).length ? Math.min(...meats(m).map(x => cost(x
 const gone = n => S.gone.includes(n), noneLeft = m => m.out || meats(m).length > 0 && meats(m).every(x => gone(x.n));
 // ตะกร้าเก็บแค่รหัสเมนูกับตัวเลือก ราคาคิดจากเมนูล่าสุดเสมอ
 const cartLine = c => {
+  if (c.keep != null) return { ...c.item, qty: c.qty, note: c.note, cut: !!c.cut, out: false }; // จานเดิมในออเดอร์ที่กำลังแก้ ใช้ราคาเดิม
   const m = find(c.id); if (!m) return null;
   const a = adds(m).filter(x => c.add.includes(x.n)), t = meats(m).find(x => x.n === c.meat), home = !R.seat || !!c.home;
   return { id: m.id, name: m.name + (c.meat ? ' ' + c.meat : ''), home: R.seat && home, price: cost(t || flat(m), home) + a.reduce((s, x) => s + cost(x, home), 0), qty: c.qty, opt: [c.spice, ...a.map(x => x.n)].filter(Boolean).join(', '), note: c.note, out: !!m.out || !!t !== meats(m).length > 0 || a.length < c.add.length || [t, ...a].some(x => x && gone(x.n)) };
 };
-const cart = () => S.cart.map(cartLine).filter(Boolean);
-const saveCart = () => store.set('cart.' + R.key, S.cart);
+const cart = () => S.cart.map(cartLine).filter(l => l && !l.cut);
+function loadEdit() {
+  const o = order(R.edit); if (!R.edit || R.was || !o || !['new', 'cooking'].includes(o.status)) return;
+  R.was = JSON.stringify(o.items); R.no = o.q;
+  S.cart = lines(o).map((i, n) => ({ keep: n, item: i, qty: num(i.qty), note: i.note || '', home: !!i.home, cut: !!i.cut, ...(i.k || {}) })).filter(c => !c.cut);
+}
+const saveCart = () => R.edit || store.set('cart.' + R.key, S.cart);
 
 let tt;
 function toast(msg, undo) {
@@ -91,7 +100,7 @@ async function api(a, body = {}) {
 async function poll() {
   clearTimeout(timer); if (R.v === 'home' || S.paused) return;
   const g = ++gen, v = R.v, u = new URLSearchParams({ a: v === 'owner' && S.tab === 'sales' ? 'sales' : v, h: S.h });
-  if (v === 'cust') { if (R.desk) u.set('desk', R.table); else if (R.code) u.set('t', R.code); u.set('ids', store.get('mine', []).join()); }
+  if (v === 'cust') { if (R.desk) u.set('desk', R.table); else if (R.code) u.set('t', R.code); u.set('ids', R.edit || store.get('mine', []).join()); }
   let dead = false;
   try {
     const d = await call('/api?' + u); if (g !== gen) return;
@@ -123,7 +132,7 @@ function take(d) {
   if (Array.isArray(d.tables)) S.tables = d.tables;
   if (d.base != null) S.base = d.base;
   if (R.v === 'cust') R.table = d.table;
-  S.ring = !!d.ring;
+  S.ring = !!d.ring; loadEdit();
   if (d.orders?.length) touched = Date.now();
   if (!first && R.v === 'staff' && (S.orders.some(o => o.status === 'new' && !known.has(o.id)) || S.calls.length > rang) && waiting()) beep();
   later();
@@ -154,7 +163,7 @@ function pOrders() {
 }
 // ป้ายบอกว่าจานนี้ใส่กล่อง ใช้กับรายการกลับบ้านในบิลของโต๊ะ
 const box = i => i.home ? '<em class="box">กลับบ้าน</em>' : '';
-const kind = o => { if (o.type !== 'table') return 'กลับบ้าน'; const l = lines(o).filter(i => !i.cut), n = l.filter(i => i.home).length; return !n ? 'กินที่ร้าน' : n === l.length ? 'กลับบ้าน' : 'กินที่ร้าน + กลับบ้าน'; };
+const kind = o => { if (o.type !== 'table') return 'กลับบ้าน'; const l = lines(o).filter(i => !i.cut && !i.off), n = l.filter(i => i.home).length; return !n ? 'กินที่ร้าน' : n === l.length ? 'กลับบ้าน' : 'กินที่ร้าน + กลับบ้าน'; };
 const MODES = [['dine', 'ทานที่ร้าน'], ['home', 'สั่งกลับบ้าน']];
 const choose = () => `<div class="pickmode"><h2>วันนี้รับแบบไหน</h2>${MODES.map(([k, t]) => `<button data-a="mode" data-m="${k}"><b>${t}</b><small>${k === 'dine' ? 'เสิร์ฟที่โต๊ะ' : 'ใส่กล่อง ราคากลับบ้าน'}</small></button>`).join('')}<p class="mut">เปลี่ยนได้ตลอดระหว่างสั่ง</p></div>`;
 function pMenu() {
@@ -172,16 +181,17 @@ function filter() {
 }
 const cartRows = () => S.cart.map((x, i) => ({ i, l: cartLine(x) })).filter(x => x.l);
 function pCart() {
+  if (R.edit && !R.was) return '<p class="none">ออเดอร์นี้แก้ไม่ได้แล้ว อาจเสิร์ฟ จ่ายเงิน หรือยกเลิกไปแล้ว</p>';
   const c = cartRows(); if (!c.length) return '<p class="none">ตะกร้ายังว่าง เลือกอาหารจากหน้าเมนูได้เลย</p>';
-  return `<form data-f="send"><h2>รายการที่จะสั่ง</h2>${c.map(({ i, l }) => `<div class="card line"><div><b>${esc(l.name)}</b>${box(l)}<small>${esc([l.opt, l.note].filter(Boolean).join(' · '))}</small>${l.out ? '<span class="bad">มีของหมดหรือเมนูเปลี่ยน กรุณาเอาออกแล้วเลือกใหม่</span>' : `<span class="num">${baht(l.price * l.qty)}</span>`}</div><div class="qty"><button type="button" data-a="cq" data-i="${i}" data-d="-1" aria-label="ลด ${esc(l.name)}">−</button><b>${l.qty}</b><button type="button" data-a="cq" data-i="${i}" data-d="1" aria-label="เพิ่ม ${esc(l.name)}">+</button></div></div>`).join('')}
-${R.table ? '' : `<label>ชื่อผู้รับ ${R.desk ? '<small>(ไม่ใส่ก็ได้)</small>' : ''}<input id="cname" maxlength="40" ${R.desk ? 'autocomplete="off"' : 'required autocomplete="given-name"'} value="${esc(R.desk ? S.name : store.get('name', ''))}"></label>`}
-<div class="tot"><span>รวม</span><b class="num">${baht(sum(c.map(x => x.l)))}</b></div><p class="mut">จ่ายเงินที่เคาน์เตอร์</p><button class="go" ${c.some(x => x.l.out) ? 'disabled' : ''}>${R.desk ? 'ส่งเข้าครัว' : 'ส่งออเดอร์'}</button></form>`;
+  return `<form data-f="send"><h2>${R.edit ? 'รายการในออเดอร์' : 'รายการที่จะสั่ง'}</h2>${c.map(({ i, l }) => `<div class="card line ${l.cut ? 'off' : ''}"><div><b>${esc(l.name)}</b>${box(l)}<small>${esc([l.opt, l.note].filter(Boolean).join(' · '))}</small>${l.out ? '<span class="bad">มีของหมดหรือเมนูเปลี่ยน กรุณาเอาออกแล้วเลือกใหม่</span>' : `<span class="num">${baht(l.price * l.qty)}</span>`}</div>${l.cut ? `<button type="button" data-a="uncut" data-i="${i}">ใส่คืน</button></div>` : `${R.edit && find(S.cart[i].id) ? `<button type="button" data-a="redo" data-i="${i}">แก้</button>` : ''}<div class="qty"><button type="button" data-a="cq" data-i="${i}" data-d="-1" aria-label="ลด ${esc(l.name)}">−</button><b>${l.qty}</b><button type="button" data-a="cq" data-i="${i}" data-d="1" aria-label="เพิ่ม ${esc(l.name)}">+</button></div></div>`}`).join('')}
+${R.edit ? '<button type="button" data-a="page" data-p="menu">เพิ่มอาหาร</button>' : ''}${R.table || R.edit ? '' : `<label>ชื่อผู้รับ ${R.desk ? '<small>(ไม่ใส่ก็ได้)</small>' : ''}<input id="cname" maxlength="40" ${R.desk ? 'autocomplete="off"' : 'required autocomplete="given-name"'} value="${esc(R.desk ? S.name : store.get('name', ''))}"></label>`}
+<div class="tot"><span>รวม</span><b class="num">${baht(sum(cart()))}</b></div><p class="mut">${R.edit ? 'ถ้าออเดอร์นี้เข้าครัวแล้ว จะพิมพ์ใบแก้ไขให้ครัวเมื่อบันทึก' : 'จ่ายเงินที่เคาน์เตอร์'}</p><button class="go" ${c.some(x => x.l.out) || !cart().length ? 'disabled' : ''}>${R.edit ? 'บันทึกการแก้ไข' : R.desk ? 'ส่งเข้าครัว' : 'ส่งออเดอร์'}</button></form>`;
 }
 const calling = t => S.calls.find(c => c.table === t);
 function customer() {
   const c = cart(), n = c.reduce((a, i) => a + i.qty, 0), act = mine().filter(live).length;
-  return `<div class="phone ${R.desk ? 'desk' : ''}"><header class="top"><h1>${R.desk ? 'เพิ่มออเดอร์' : 'หรอยของแทร่'}</h1>${R.desk ? '<a href="#staff">กลับหน้าเด็กเสิร์ฟ</a>' : ''}</header>${R.desk && S.ring ? '<a class="mute" href="#staff">มีออเดอร์ใหม่หรือลูกค้าเรียก แตะเพื่อกลับไปดู</a>' : ''}
-<div class="body"><div class="row pills"><span class="where">${R.table ? 'โต๊ะ ' + R.table : 'สั่งกลับบ้าน'}</span>${R.table && !R.desk ? `<button class="call sp" data-a="call" ${calling(R.table) ? 'disabled' : ''}>${icon('bell')}${calling(R.table) ? 'เรียกแล้ว รอสักครู่' : 'เรียกพนักงาน'}</button>` : ''}</div>
+  return `<div class="phone ${R.desk ? 'desk' : ''}"><header class="top"><h1>${R.edit ? 'แก้ออเดอร์' : R.desk ? 'เพิ่มออเดอร์' : 'หรอยของแทร่'}</h1>${R.desk ? '<a href="#staff">กลับหน้าเด็กเสิร์ฟ</a>' : ''}</header>${R.desk && S.ring ? '<a class="mute" href="#staff">มีออเดอร์ใหม่หรือลูกค้าเรียก แตะเพื่อกลับไปดู</a>' : ''}
+<div class="body"><div class="row pills"><span class="where">${R.table ? 'โต๊ะ ' + R.table : R.no ? 'คิว ' + R.no : 'สั่งกลับบ้าน'}</span>${R.table && !R.desk ? `<button class="call sp" data-a="call" ${calling(R.table) ? 'disabled' : ''}>${icon('bell')}${calling(R.table) ? 'เรียกแล้ว รอสักครู่' : 'เรียกพนักงาน'}</button>` : ''}</div>
 ${{ menu: pMenu, cart: pCart, orders: pOrders }[S.page]()}</div>
 <div class="foot">${n && S.page === 'menu' ? `<button class="go see" data-a="page" data-p="cart"><span class="cnt">${n}</span><span>ดูตะกร้า</span><span class="sp num">฿${sum(c)}</span></button>` : ''}<nav class="nav" aria-label="เมนูหลัก">${[['menu', 'เมนู', 0], ['cart', 'ตะกร้า', n], ['orders', 'ออเดอร์', act]].slice(0, R.desk ? 2 : 3).map(([k, t, b]) => `<button data-a="page" data-p="${k}" ${S.page === k ? 'aria-current="page"' : ''}>${icon(k)}${t}${b ? `<i class="num">${b}</i>` : ''}</button>`).join('')}</nav></div></div>`;
 }
@@ -191,18 +201,40 @@ function pickPrice() {
   const f = dlg.querySelector('form'), m = find(picked.id); if (!m) return;
   picked.add = [...f.querySelectorAll('[name=add]:checked')].map(x => x.value); picked.meat = f.querySelector('[name=meat]:checked')?.value || '';
   const t = meats(m).find(x => x.n === picked.meat), go = $('#pgo'); $('#pq').textContent = picked.qty;
-  go.textContent = meats(m).length && !t ? 'เลือกเนื้อสัตว์ก่อน' : 'ใส่รายการ ' + baht((cost(t || flat(m), picked.home) + adds(m).filter(a => picked.add.includes(a.n)).reduce((s, a) => s + cost(a, picked.home), 0)) * picked.qty);
+  go.textContent = meats(m).length && !t ? 'เลือกเนื้อสัตว์ก่อน' : (picked.at != null ? 'ใช้แบบนี้ ' : 'ใส่รายการ ') + baht((cost(t || flat(m), picked.home) + adds(m).filter(a => picked.add.includes(a.n)).reduce((s, a) => s + cost(a, picked.home), 0)) * picked.qty);
 }
-function pick(id) {
-  const m = find(id); if (!m) return; if (noneLeft(m)) return toast('เมนูนี้เพิ่งหมด'); picked = { id, qty: 1, add: [], meat: '', home: away() };
-  const chip = (type, name, a, price) => `<label class="chip"><input type="${type}" name="${name}" value="${esc(a.n)}" ${gone(a.n) ? 'disabled' : ''} ${type === 'radio' ? 'required' : ''}><span>${esc(a.n)} ${gone(a.n) ? 'หมด' : price}</span></label>`;
-  open(`<form data-f="add"><div class="big">${pic(m)}</div><div><h2 id="dlgt">${esc(m.name)}</h2>${R.seat ? `<p class="mode">${picked.home ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน'}</p>` : ''}<p class="mut">${esc(m.desc)}</p></div>
+function pick(id, set) {
+  const m = find(id); if (!m) return; if (!set && noneLeft(m)) return toast('เมนูนี้เพิ่งหมด'); picked = set || { id, qty: 1, add: [], meat: '', home: away() };
+  const chip = (type, name, a, price) => `<label class="chip"><input type="${type}" name="${name}" value="${esc(a.n)}" ${(type === 'radio' ? picked.meat === a.n : picked.add.includes(a.n)) ? 'checked' : gone(a.n) ? 'disabled' : ''} ${type === 'radio' ? 'required' : ''}><span>${esc(a.n)} ${gone(a.n) ? 'หมด' : price}</span></label>`;
+  open(`<form data-f="add"><div class="big">${pic(m)}</div><div><h2 id="dlgt">${esc(m.name)}</h2>${picked.at != null && R.seat ? `<div class="seg">${MODES.map(([k, t]) => `<button type="button" data-a="flip" data-m="${k}" aria-pressed="${picked.home === (k === 'home')}">${t}</button>`).join('')}</div>` : R.seat ? `<p class="mode">${picked.home ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน'}</p>` : ''}<p class="mut">${esc(m.desc)}</p></div>
 ${meats(m).length ? `<fieldset id="pmeat"><legend>เลือกเนื้อสัตว์</legend><div class="chips">${meats(m).map(a => chip('radio', 'meat', a, '฿' + cost(a))).join('')}</div></fieldset>` : ''}
-${m.spicy ? `<fieldset><legend>ความเผ็ด</legend><div class="chips">${['ไม่เผ็ด', 'เผ็ดน้อย', 'เผ็ดกลาง', 'เผ็ดแบบใต้'].map((s, i) => `<label class="chip"><input type="radio" name="spice" value="${s}" ${i === 2 ? 'checked' : ''}><span>${s}</span></label>`).join('')}</div></fieldset>` : ''}
+${m.spicy ? `<fieldset><legend>ความเผ็ด</legend><div class="chips">${['ไม่เผ็ด', 'เผ็ดน้อย', 'เผ็ดกลาง', 'เผ็ดแบบใต้'].map((s, i) => `<label class="chip"><input type="radio" name="spice" value="${s}" ${(picked.spice ? s === picked.spice : i === 2) ? 'checked' : ''}><span>${s}</span></label>`).join('')}</div></fieldset>` : ''}
 ${[...new Set(adds(m).map(a => a.g || 'เพิ่ม'))].map(g => `<fieldset><legend>${esc(g)}</legend><div class="chips">${adds(m).filter(a => (a.g || 'เพิ่ม') === g).map(a => chip('checkbox', 'add', a, '+' + cost(a))).join('')}</div></fieldset>`).join('')}
-<label>หมายเหตุ <small>(ถ้ามี)</small><input id="pnote" maxlength="100" placeholder="เช่น ไม่ใส่ผักชี แพ้กุ้ง"></label>
+<label>หมายเหตุ <small>(ถ้ามี)</small><input id="pnote" maxlength="100" placeholder="เช่น ไม่ใส่ผักชี แพ้กุ้ง" value="${esc(picked.note)}"></label>
 <div class="act stick"><div class="qty"><button type="button" data-a="pq" data-d="-1" aria-label="ลดจำนวน">−</button><b id="pq">1</b><button type="button" data-a="pq" data-d="1" aria-label="เพิ่มจำนวน">+</button></div><button class="go" id="pgo"></button></div><button type="button" class="quiet" data-a="close">ปิด</button></form>`);
   pickPrice();
+}
+// แก้จานในออเดอร์เดิม: เปลี่ยนแค่จำนวนหรือหมายเหตุยังเป็นจานเดิม เปลี่ยนอย่างอื่นถือเป็นจานใหม่แทนที่
+function swap({ at, ...c }) {
+  const o = S.cart[at], same = o.meat === c.meat && o.spice === c.spice && !!o.home === !!c.home && o.add.length === c.add.length && o.add.every(a => c.add.includes(a));
+  if (same) Object.assign(o, { qty: c.qty, note: c.note });
+  else S.cart[at] = { ...c, old: o.old || (o.keep != null ? [o.item.name, o.item.opt].filter(Boolean).join(', ') + (o.item.home ? ' (กลับบ้าน)' : '') + ' ' + num(o.item.qty) + ' จาน' : '') };
+}
+async function saveEdit(f) {
+  const l = S.cart.map(c => {
+    const i = cartLine(c); if (!i) return null; if (c.cut) return { ...i, cut: false, off: true, qty: num(c.item.qty), tag: 'ยกเลิก ไม่ต้องทำ' };
+    const tag = c.keep == null ? (c.old ? 'แก้ เดิม: ' + c.old : 'เพิ่มใหม่') : c.qty !== num(c.item.qty) ? `แก้จำนวน เดิม ${num(c.item.qty)}` : c.note !== (c.item.note || '') ? 'แก้หมายเหตุ' : '';
+    return { ...i, tag };
+  }).filter(Boolean);
+  if (!l.some(i => i.tag)) { location.hash = 'staff'; return toast('ไม่มีอะไรเปลี่ยน'); }
+  const key = R.key, now = order(R.edit), body = { id: R.edit, was: R.was, total: sum(cart()), items: S.cart.filter(c => c.keep != null || find(c.id)).map(c => c.keep != null ? { keep: c.keep, cut: !!c.cut, qty: c.qty, note: c.note } : { id: c.id, qty: c.qty, meat: c.meat, add: c.add, spice: c.spice, note: c.note, home: !!c.home }) };
+  let o;
+  if (!await attempt(async () => {
+    try { o = (await api('edit', body)).order; } catch (e) { if (e.code === 'moved' && R.key === key) { R.was = ''; S.h = ''; } throw e; }
+  }, f.querySelector('.go'))) return;
+  const print = o.status === 'cooking' && slipSet().on; if (print) slip([{ ...o, items: l }], 'แก้ไข ใช้แทนใบเดิม');
+  if (R.key === key) location.hash = 'staff';
+  toast(o.status === 'cooking' ? (print ? 'แก้ออเดอร์แล้ว กำลังพิมพ์ใบแก้ไข' : 'แก้ออเดอร์แล้ว อย่าลืมบอกครัว') : 'แก้ออเดอร์แล้ว');
 }
 let sending; // ตะกร้าเดิมใช้รหัสออเดอร์เดิม กดส่งซ้ำจึงไม่เกิดออเดอร์ซ้อน
 async function send(f) {
@@ -230,9 +262,10 @@ const setup = () => `<form class="pin" data-f="setup"><h1>ตั้งรหั�
 /* ---------- หน้าเด็กเสิร์ฟ ---------- */
 const mins = t => Math.max(0, Math.floor((Date.now() - num(t)) / 6e4));
 const age = o => { const m = mins(o.at); return `<span data-t="${num(o.at)}" class="${m >= 15 ? 'late' : 'mut'}">${m < 1 ? 'เมื่อครู่' : m + ' นาที'}</span>`; };
+const edit = o => `<button data-a="editOrder" data-h="edit-${o.type === 'table' ? num(o.table) : 0}-${esc(o.id)}">แก้</button>`;
 const ticket = o => `<article class="tick ${S.seen.has(o.id) ? '' : 'fresh'}"><header><b>${who(o)}</b>${age(o)}</header><span class="tag ${kind(o) === 'กินที่ร้าน' ? '' : 'home'}">${kind(o)}</span> ${esc(o.name)}
 <ul>${lines(o).map((i, n) => `<li class="${i.cut ? 'cut' : ''}"><span>${num(i.qty)}×</span><span>${esc(i.name)}${box(i)}<small>${esc([i.opt, i.note].filter(Boolean).join(' · '))}</small></span>${o.status === 'new' && lines(o).length > 1 ? `<button class="quiet" data-a="cut" data-id="${esc(o.id)}" data-n="${n}" data-v="${i.cut ? '' : 1}" aria-label="${i.cut ? 'ใส่คืน' : 'เอาออก'} ${esc(i.name)}">${i.cut ? 'ใส่คืน' : 'เอาออก'}</button>` : ''}</li>`).join('')}</ul>
-<div class="act">${o.status === 'new' ? `<button class="ok" data-a="accept" data-id="${esc(o.id)}">รับออเดอร์</button><button data-a="cancel" data-id="${esc(o.id)}">ไม่รับ</button>` : o.status === 'cooking' ? `<button class="ok" data-a="done" data-id="${esc(o.id)}">${o.type === 'table' ? 'เสิร์ฟแล้ว' : 'ทำเสร็จแล้ว'}</button><button data-a="reprint" data-id="${esc(o.id)}">พิมพ์ซ้ำ</button><button data-a="cancel" data-id="${esc(o.id)}">ยกเลิก</button>` : `<button class="go" data-a="bill" data-id="${esc(o.id)}">รับเงิน ${baht(o.total)}</button>`}</div></article>`;
+<div class="act">${o.status === 'new' ? `<button class="ok" data-a="accept" data-id="${esc(o.id)}">รับออเดอร์</button>${edit(o)}<button data-a="cancel" data-id="${esc(o.id)}">ไม่รับ</button>` : o.status === 'cooking' ? `<button class="ok" data-a="done" data-id="${esc(o.id)}">${o.type === 'table' ? 'เสิร์ฟแล้ว' : 'ทำเสร็จแล้ว'}</button>${edit(o)}<button data-a="reprint" data-id="${esc(o.id)}">พิมพ์ซ้ำ</button><button data-a="cancel" data-id="${esc(o.id)}">ยกเลิก</button>` : `<button class="go" data-a="bill" data-id="${esc(o.id)}">รับเงิน ${baht(o.total)}</button>`}</div></article>`;
 function staff() {
   const o = (S.orders || []).slice().sort((a, b) => a.at - b.at);
   const L = [['new', 'ออเดอร์ใหม่', o.filter(x => x.status === 'new'), 'ยังไม่มีออเดอร์ใหม่'], ['', 'กำลังทำ', o.filter(x => x.status === 'cooking'), 'ไม่มีรายการค้างในครัว'], ['', 'รอลูกค้ามารับ', o.filter(x => x.status === 'done' && x.type === 'takeaway'), 'ไม่มีของรอรับ']];
@@ -285,7 +318,7 @@ async function slip(l, mark) {
   if (slipSet().via === 'rawbt') try { return await rawbt(l, mark); } catch (e) { console.error(e); toast('ทำใบครัวไม่สำเร็จ ลองอัปเดต Chrome แล้วกดพิมพ์ซ้ำ'); return false; }
   const { mm } = slipSet(), box = $('#slip');
   box.style.width = mm + 'mm'; box.className = mm < 80 ? 'small' : '';
-  box.innerHTML = l.map(o => `${mark ? `<p class="mark">${esc(mark)}</p>` : ''}<h1>${who(o)}</h1><p class="kind">${kind(o)} ${esc(o.name)}</p><p>สั่ง ${time(o.at)}</p><ul>${forKitchen(o).map(i => `<li><b>${num(i.qty)}</b><div>${esc(i.name)}${i.home ? '<strong>[ กลับบ้าน ]</strong>' : ''}${i.opt ? `<span>${esc(i.opt)}</span>` : ''}${i.note ? `<strong>* ${esc(i.note)}</strong>` : ''}</div></li>`).join('')}</ul><p>รวม ${lines(o).filter(i => !i.cut).reduce((a, i) => a + num(i.qty), 0)} รายการ</p>`).join('');
+  box.innerHTML = l.map(o => `${mark ? `<p class="mark">${esc(mark)}</p>` : ''}<h1>${who(o)}</h1><p class="kind">${kind(o)} ${esc(o.name)}</p><p>สั่ง ${time(o.at)}</p><ul>${forKitchen(o).map(i => `<li><b>${num(i.qty)}</b><div>${esc(i.name)}${i.tag ? `<strong>[ ${esc(i.tag)} ]</strong>` : ''}${i.home ? '<strong>[ กลับบ้าน ]</strong>' : ''}${i.opt ? `<span>${esc(i.opt)}</span>` : ''}${i.note ? `<strong>* ${esc(i.note)}</strong>` : ''}</div></li>`).join('')}</ul><p>รวม ${lines(o).filter(i => !i.cut && !i.off).reduce((a, i) => a + num(i.qty), 0)} รายการ</p>`).join('');
   await document.fonts.ready;
   $('#page').textContent = `@page{size:${mm}mm ${Math.ceil(box.offsetHeight / 96 * 25.4) + 4}mm;margin:0}`;
   document.body.classList.add('slip'); window.print();
@@ -305,8 +338,8 @@ function paint(l, mark, W) {
     const li = forKitchen(o), left = Math.round(84 * (k < 1 ? .8 : 1));
     if (mark) { const t = y; y += 6; put(mark, 46, 1, pad, true); y += 6; if (draw) { x.lineWidth = 5; x.strokeRect(pad, t, W - pad * 2, y - t); } y += 12; }
     put(who(o), 76, 1); put(kind(o) + ' ' + (o.name || ''), 36, 1); put('สั่ง ' + time(o.at), 30); rule();
-    for (const i of li) { const t = y; put(String(num(i.qty)), 48, 1); const e = y; y = t; put(i.name, 40, 1, left); if (i.home) put('[ กลับบ้าน ]', 36, 1, left); if (i.opt) put(i.opt, 32, 0, left); if (i.note) put('* ' + i.note, 32, 1, left); y = Math.max(y, e); rule(); }
-    put(`รวม ${li.reduce((a, i) => a + num(i.qty), 0)} รายการ`, 30);
+    for (const i of li) { const t = y; put(String(num(i.qty)), 48, 1); const e = y; y = t; put(i.name, 40, 1, left); if (i.tag) put(`[ ${i.tag} ]`, 34, 1, left); if (i.home) put('[ กลับบ้าน ]', 36, 1, left); if (i.opt) put(i.opt, 32, 0, left); if (i.note) put('* ' + i.note, 32, 1, left); y = Math.max(y, e); rule(); }
+    put(`รวม ${li.filter(i => !i.off).reduce((a, i) => a + num(i.qty), 0)} รายการ`, 30);
   });
   c.width = W; all(); c.height = y + 8; x.fillStyle = '#fff'; x.fillRect(0, 0, W, c.height); x.fillStyle = x.strokeStyle = '#000'; y = 8; draw = true; all();
   return x.getImageData(0, 0, W, c.height);
@@ -422,7 +455,11 @@ const A = {
   pq: d => { picked.qty = Math.min(20, Math.max(1, picked.qty + +d.d)); pickPrice(); }, page: d => { S.page = d.p; S.find = ''; render(); scrollTo(0, 0); },
   call: (d, e) => { attempt(() => api('call', { t: R.code }), e).then(g => g && toast('เรียกพนักงานแล้ว')); },
   came: (d, e) => attempt(() => api('came', { table: +d.t }), e),
-  cq: d => { const c = S.cart[d.i]; c.qty = Math.min(20, c.qty + +d.d); if (c.qty < 1) S.cart.splice(d.i, 1); saveCart(); render(); },
+  redo: d => { const { item, keep, cut, old, ...c } = S.cart[d.i]; pick(c.id, { ...c, add: [...c.add], at: +d.i }); },
+  flip: d => { pickPrice(); const f = dlg.querySelector('form'); pick(picked.id, { ...picked, home: d.m === 'home', spice: f.querySelector('[name=spice]:checked')?.value || '', note: $('#pnote').value }); },
+  editOrder: d => { location.hash = d.h; },
+  uncut: d => { S.cart[d.i].cut = false; render(); },
+  cq: d => { const c = S.cart[d.i], n = Math.min(20, c.qty + +d.d); if (n < 1 && c.keep != null) c.cut = true; else c.qty = n; if (c.qty < 1) S.cart.splice(d.i, 1); saveCart(); render(); },
   sound: (d, e) => { if (S.sound && e.getAttribute('aria-pressed') === 'true') { S.sound = false; ding.pause(); } else { S.sound = true; tapped = true; why = ''; beep(); } store.set('sound', S.sound); render(); },
   out: async (d, e) => { if (await attempt(() => api('logout'), e)) location.hash = ''; },
   wake: () => { S.paused = false; touched = Date.now(); render(); poll(); },
@@ -458,8 +495,8 @@ async function enter(f, a, body) {
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target;
   ({
-    add: () => { pickPrice(); const c = { ...picked, spice: f.querySelector('[name=spice]:checked')?.value || '', note: $('#pnote').value.trim() }, same = S.cart.find(x => x.id === c.id && x.meat === c.meat && !!x.home === c.home && x.spice === c.spice && x.note === c.note && x.add.join() === c.add.join()); if (same) same.qty = Math.min(20, same.qty + c.qty); else S.cart.push(c); saveCart(); dlg.close(); render(); },
-    send: () => send(f),
+    add: () => { pickPrice(); const c = { ...picked, spice: f.querySelector('[name=spice]:checked')?.value || '', note: $('#pnote').value.trim() }; if (c.at != null) { swap(c); dlg.close(); return render(); } const same = S.cart.find(x => x.keep == null && x.id === c.id && x.meat === c.meat && !!x.home === c.home && x.spice === c.spice && x.note === c.note && x.add.join() === c.add.join()); if (same) same.qty = Math.min(20, same.qty + c.qty); else S.cart.push(c); saveCart(); dlg.close(); render(); },
+    send: () => R.edit ? saveEdit(f) : send(f),
     login: () => enter(f, 'login', { role: R.desk ? 'staff' : R.v, pass: $('#pin').value }),
     setup: () => enter(f, 'setup', { owner: $('#pin').value, staff: $('#pin2').value }),
     pass: async () => { if (await attempt(() => api('passwords', { now: $('#p0').value, owner: $('#p1').value, staff: $('#p2').value }), f.querySelector('.go'))) { f.reset(); toast('เปลี่ยนรหัสแล้ว'); } },
