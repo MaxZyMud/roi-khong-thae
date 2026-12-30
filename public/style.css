@@ -131,3 +131,4 @@ body:has(.phone) #toast{bottom:auto;top:12px}
 #slip.small{padding-inline:2.5mm;font-size:11pt}#slip.small h1{font-size:24pt}#slip.small li{grid-template-columns:8mm minmax(0,1fr);font-size:13pt}#slip.small li b{font-size:16pt}#slip.small li span,#slip.small li strong{font-size:11pt}
 @media print{body:not(.slip) #slip{display:none}body.slip{background:#fff}body.slip>:not(#slip){display:none!important}body.slip #slip{position:static}}
 .tick .act .ok{flex:1 1 100%}
+.mute{display:block;width:100%;border:0;border-radius:0;background:var(--gold);color:var(--ink);font-size:20px;min-height:60px}

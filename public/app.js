@@ -8,7 +8,7 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('roi.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('roi.' + k, JSON.stringify(v)); } catch {} }
 };
-const S = { menu: null, orders: null, tables: [], calls: [], sales: null, base: '', h: '', role: '', gate: '', err: '', stale: '', cat: '', find: '', page: 'menu', tab: 'menu', cart: [], draft: null, sound: false, paused: false, seen: new Set() };
+const S = { menu: null, orders: null, tables: [], calls: [], sales: null, base: '', h: '', role: '', gate: '', err: '', stale: '', cat: '', find: '', page: 'menu', tab: 'menu', cart: [], draft: null, sound: store.get('sound', true), paused: false, seen: new Set() };
 
 /* ---------- เส้นทาง ---------- */
 function route() {
@@ -104,11 +104,12 @@ function tick() {
   if (R.v === 'staff' && Date.now() - touched > 4 * 36e5 && !(S.orders || []).length) { S.paused = true; return render(); }
   poll();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (R.v === 'staff' && S.sound && ac) wakeSound(); poll(); });
 for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => touched = Date.now(), true);
 function take(d) {
   const known = S.orders && new Set(S.orders.map(o => o.id)), rang = S.calls.length, first = !S.orders;
   S.h = d.h;
+  if (first && R.v === 'staff' && S.sound) wakeSound();
   if (d.days) S.sales = d;
   for (const k of ['menu', 'orders', 'calls']) if (d[k]) S[k] = d[k];
   if (Array.isArray(d.tables)) S.tables = d.tables;
@@ -214,8 +215,8 @@ const ticket = o => `<article class="tick ${S.seen.has(o.id) ? '' : 'fresh'}"><h
 function staff() {
   const o = (S.orders || []).slice().sort((a, b) => a.at - b.at);
   const L = [['new', 'ออเดอร์ใหม่', o.filter(x => x.status === 'new'), 'ยังไม่มีออเดอร์ใหม่'], ['', 'กำลังทำ', o.filter(x => x.status === 'cooking'), 'ไม่มีรายการค้างในครัว'], ['', 'รอลูกค้ามารับ', o.filter(x => x.status === 'done' && x.type === 'takeaway'), 'ไม่มีของรอรับ']];
-  return `<header class="head"><div class="wrap"><b>หร่อยของแท่</b><span>เด็กเสิร์ฟ</span><button class="sp" data-a="slipBox">${`ตั้งค่าใบครัว: ${slipSet().on ? 'เปิด' : 'ปิด'}`}</button><button data-a="sound" aria-pressed="${S.sound}">${S.sound ? 'เสียงเตือนเปิดอยู่' : 'เปิดเสียงเตือน'}</button><button data-a="out">ออก</button></div></header>
-${S.calls.map(c => `<div class="ring"><b>โต๊ะ ${num(c.table)} เรียกพนักงาน</b><span>${time(c.at)}</span><button data-a="came" data-t="${c.table}">ไปหาแล้ว</button></div>`).join('')}
+  return `<header class="head"><div class="wrap"><b>หร่อยของแท่</b><span>เด็กเสิร์ฟ</span><button class="sp" data-a="slipBox">${`ตั้งค่าใบครัว: ${slipSet().on ? 'เปิด' : 'ปิด'}`}</button><button data-a="sound" aria-pressed="${S.sound && audible()}">${S.sound && audible() ? 'เสียงเตือนเปิดอยู่' : 'เปิดเสียงเตือน'}</button><button data-a="out">ออก</button></div></header>
+${S.sound && !audible() ? '<button class="mute" data-a="sound">ยังไม่มีเสียงเตือน แตะที่นี่เพื่อเปิดเสียง</button>' : ''}${S.calls.map(c => `<div class="ring"><b>โต๊ะ ${num(c.table)} เรียกพนักงาน</b><span>${time(c.at)}</span><button data-a="came" data-t="${c.table}">ไปหาแล้ว</button></div>`).join('')}
 <div class="floor"><div class="lanes">${L.map(([c, t, l, e]) => `<section class="lane ${c}"><h2>${t}<span class="num">${l.length}</span></h2>${l.map(ticket).join('') || `<p class="none">${e}</p>`}</section>`).join('')}</div>
 <aside class="tabs"><h2>โต๊ะ</h2><div>${S.tables.map(({ id }) => { const l = ofTable(id), w = l.filter(x => x.status !== 'done').length; return `<button class="tb ${l.length ? 'busy' : ''}" data-a="bill" data-t="${id}" ${l.length ? '' : 'disabled'}><i>${id}</i><span>${l.length ? 'ดูบิล' : 'ว่าง'}<small>${l.length ? (w ? `ค้างเสิร์ฟ ${w}` : 'เสิร์ฟครบแล้ว') : ''}</small></span><span class="num">${l.length ? baht(l.reduce((a, x) => a + num(x.total), 0)) : ''}</span></button>`; }).join('')}</div></aside></div>`;
 }
@@ -227,12 +228,21 @@ function showBill() {
   open(`<form data-f="pay"><h2 id="dlgt">บิล ${bill.t ? 'โต๊ะ ' + bill.t : who(l[0]) + ' ' + esc(l[0].name)}</h2><div>${l.flatMap(lines).filter(i => !i.cut).map(i => `<div class="line"><div>${num(i.qty)}× ${esc(i.name)}<small style="display:block">${esc(i.opt)}</small></div><span class="num">${baht(num(i.price) * num(i.qty))}</span></div>`).join('')}</div>
 <div class="tot"><span>ยอดที่ต้องเก็บ</span><b class="num">${baht(total)}</b></div>${wait ? `<p class="bad">ยังมี ${wait} ออเดอร์ที่ไม่ได้เสิร์ฟ กดเสิร์ฟแล้วหรือยกเลิกก่อนจึงปิดบิลได้</p>` : `<label>รับเงินมา <small>(ใส่เพื่อคิดเงินทอน)</small><input id="cash" inputmode="numeric" autocomplete="off"></label><p class="tot"><span id="chg"></span></p><button class="ok">${bill.t ? 'จ่ายแล้ว ปิดโต๊ะ' : 'จ่ายแล้ว ส่งของให้ลูกค้า'}</button>`}<button type="button" class="quiet" data-a="close">กลับ</button></form>`);
 }
+// เบราว์เซอร์ห้ามมีเสียงจนกว่าจะแตะหน้าจอ และอาจหยุดเสียงหลังรีเฟรชหรือสลับแอป จึงปลุกใหม่ทุกครั้งที่แตะ
 let ac;
-function beep() {
-  if (!ac) return; ac.resume();
-  [0, .22, .44].forEach((d, i) => { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + d; o.frequency.value = [784, 988, 1175][i]; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.35, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .2); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .22); });
+const audible = () => ac?.state === 'running';
+function wakeSound() {
+  if (audible()) return;
+  try {
+    if (!ac || ac.state === 'closed') { ac = new (window.AudioContext || window.webkitAudioContext)(); ac.onstatechange = () => { if (R.v !== 'staff') return; later(); if (waiting() && audible()) beep(); }; }
+    ac.resume().catch(() => {});
+  } catch { ac = null; }
 }
-function soundOn() { try { ac ||= new (window.AudioContext || webkitAudioContext)(); ac.resume(); S.sound = true; } catch {} }
+function beep() {
+  if (!audible()) return wakeSound();
+  [0, .2, .4, .8, 1, 1.2].forEach((d, i) => { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + .05 + d; o.type = 'triangle'; o.frequency.value = [784, 988, 1319][i % 3]; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.9, t + .02); g.gain.setValueAtTime(.9, t + .12); g.gain.exponentialRampToValueAtTime(.0001, t + .19); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .2); });
+}
+for (const e of ['click', 'keydown']) addEventListener(e, () => { if (R.v === 'staff' && S.sound) wakeSound(); }, true);
 const waiting = () => R.v === 'staff' && S.sound && ((S.orders || []).some(o => o.status === 'new') || S.calls.length);
 setInterval(() => { if (waiting()) beep(); }, 7000); // เตือนซ้ำจนกว่าจะกดรับ
 setInterval(() => document.querySelectorAll('[data-t].mut,[data-t].late').forEach(e => { const m = mins(e.dataset.t); e.textContent = m < 1 ? 'เมื่อครู่' : m + ' นาที'; e.className = m >= 15 ? 'late' : 'mut'; }), 20000);
@@ -367,7 +377,7 @@ const A = {
   call: (d, e) => { attempt(() => api('call', { t: R.code }), e).then(g => g && toast('เรียกพนักงานแล้ว')); },
   came: (d, e) => attempt(() => api('came', { table: +d.t }), e),
   cq: d => { const c = S.cart[d.i]; c.qty = Math.min(20, c.qty + +d.d); if (c.qty < 1) S.cart.splice(d.i, 1); saveCart(); render(); },
-  sound: () => { if (S.sound) S.sound = false; else { soundOn(); beep(); } render(); },
+  sound: () => { if (S.sound && audible()) S.sound = false; else { S.sound = true; if (audible()) beep(); else wakeSound(); } store.set('sound', S.sound); render(); },
   out: async (d, e) => { if (await attempt(() => api('logout'), e)) location.hash = ''; },
   wake: () => { S.paused = false; touched = Date.now(); render(); poll(); },
   print: () => { document.body.classList.remove('slip'); $('#page').textContent = ''; window.print(); },
@@ -393,7 +403,7 @@ const A = {
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b.dataset, b); else if (e.target === dlg) dlg.close(); });
 async function enter(f, a, body) {
   const b = f.querySelector('.go'); b.disabled = true; $('#pe').textContent = '';
-  try { await api(a, body); if (R.v === 'staff') soundOn(); S.gate = S.h = ''; render(); poll(); }
+  try { await api(a, body); S.gate = S.h = ''; render(); poll(); }
   catch (e) { if ($('#pe')) $('#pe').textContent = e.message; b.disabled = false; }
 }
 document.addEventListener('submit', e => {
